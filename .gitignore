@@ -17,6 +17,7 @@ scripts/
 .cursor/
 .vscode/
 .TODOs
+TODOs
 ef-API.md
 CLAUDE.md
 DEPLOYMENT_TODOS.md

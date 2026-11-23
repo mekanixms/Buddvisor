@@ -1,0 +1,25 @@
+# Tool-loop context cost
+
+Checked 2026-11-23 against session 16 ("Cezar's Support Agent", orchestrator provider llamacpp, context 131072) on the Buddv-207 instance. Logs and database: smb://ds720.local/Guest/TEMP/Buddv-207-2026-11-23/send/logsNew/ . The database clock is UTC, two hours behind local time.
+
+## Already shipped
+
+`executeWithTools` re-sends the whole transcript every tool round. Within a turn the request is now append-only, older rounds are folded into a digest on the user prompt once the loop transcript passes 16k tokens (down to 6k, last two rounds kept), one result over 100k characters is cut head and tail, and Claude gets real prompt-cache breakpoints. Per-round line in app.log: `Tool loop round N: input= cached= base~ loop~ folds=`. Code: `src/services/chat/toolLoopContext.js`, `src/services/chat/OrchestratorAgent.js`, `src/providers/ClaudeProvider.js`.
+
+Same prompt, before and after that restart (user message stored 10:03, repeated 17:41):
+
+| | Before | After |
+|---|---|---|
+| Rounds | 100, then the cap | 36, finished |
+| Input tokens | 6,580,000 (message 39583) | 1,051,001 (message 39855) |
+| Wall time | 10:22–11:35, about 73 min | 17:42–18:04, about 22 min |
+
+Before, the prompt only grew (about 155 KB, then 244 KB, then 392 KB). After, round input stayed in a band (15.7k, peak 41.7k, last round 27.6k) and the fold ran twice.
+
+## Still open
+
+1. The result ceiling slices through JSON. `archived_conversation_history` returned 100 full messages three times in the 16:49 turn. Each was cut to about 100,110 characters. The cut lands mid-value (the head stops near character 59,989 and the tail is the end of a different part of the object), so the model gets invalid JSON of about 25k tokens. One result that size is already over the 16k fold mark, so the fold could only drop one round at a time and the request still climbed to 81,618 tokens. A cut result has to stay valid JSON, and one result has to be smaller than the fold target (around 8k tokens, not 25k).
+
+2. `archived_conversation_history` is the payload. Terminal output in the rerun was already small (42 calls, median 960 characters, largest 4,344). The 25k-token spikes were this tool returning full message bodies, 100 per call. Return a short preview per message (role, time, first line) and fetch the full text only for an id the model asks for. Handler: `src/services/tools/conversationHistoryTool.js` (`MAX_MESSAGES_PER_REQUEST = 100`).
+
+3. llama.cpp reports no cache reuse, and the round cap is the only stop. Every orchestrator round in this session logged `cached=0`. llama.cpp does not return a cached-token count, so that does not prove the prefix was reprocessed, and it does not show a saving either. Log its prompt timing (`prompt_ms`, and `tokens_cached` where the build returns it) to see whether the append-only prefix is actually reused. Separately, cache does not stop a loop: the DeepSeek agent (OpenRouter) still ran 100 rounds and 2.95M input tokens at 19:31–19:56, 88% of it cache reads, and then hit the cap. A per-turn time limit, ending in the status reply the round cap already asks for, would have cut both that run and the original 73-minute one.
