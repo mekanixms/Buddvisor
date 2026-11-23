@@ -122,6 +122,7 @@ class DeepSeekProvider extends BaseLLMProvider {
       stop_reason: choice?.finish_reason || 'unknown',
       usage: {
         input_tokens: response.usage?.prompt_tokens || 0,
+        cached_input_tokens: BaseLLMProvider.cachedTokensFromUsage(response.usage),
         output_tokens: response.usage?.completion_tokens || 0,
         total_tokens: response.usage?.total_tokens || 0,
       },
@@ -186,6 +187,7 @@ class DeepSeekProvider extends BaseLLMProvider {
     try {
       let fullContent = '';
       let inputTokens = 0;
+      let cachedTokens = 0;
       let outputTokens = 0;
       let finishReason = 'unknown';
       const toolCalls = [];
@@ -224,6 +226,7 @@ class DeepSeekProvider extends BaseLLMProvider {
 
         if (chunk.usage) {
           inputTokens = chunk.usage.prompt_tokens || 0;
+          cachedTokens = BaseLLMProvider.cachedTokensFromUsage(chunk.usage);
           outputTokens = chunk.usage.completion_tokens || 0;
         }
       }
@@ -246,6 +249,7 @@ class DeepSeekProvider extends BaseLLMProvider {
         stop_reason: finishReason,
         usage: {
           input_tokens: inputTokens,
+          cached_input_tokens: cachedTokens,
           output_tokens: outputTokens,
           total_tokens: inputTokens + outputTokens,
         },

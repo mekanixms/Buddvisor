@@ -316,6 +316,7 @@ class GeminiProvider extends BaseLLMProvider {
       stop_reason: stopReason,
       usage: {
         input_tokens: usageMetadata.promptTokenCount || 0,
+        cached_input_tokens: usageMetadata.cachedContentTokenCount || 0,
         output_tokens: usageMetadata.candidatesTokenCount || 0,
         total_tokens: (usageMetadata.promptTokenCount || 0) + (usageMetadata.candidatesTokenCount || 0),
       },
@@ -424,6 +425,7 @@ class GeminiProvider extends BaseLLMProvider {
         stop_reason: stopReason,
         usage: {
           input_tokens: usageMetadata.promptTokenCount || 0,
+          cached_input_tokens: usageMetadata.cachedContentTokenCount || 0,
           output_tokens: usageMetadata.candidatesTokenCount || 0,
           total_tokens: (usageMetadata.promptTokenCount || 0) + (usageMetadata.candidatesTokenCount || 0),
         },

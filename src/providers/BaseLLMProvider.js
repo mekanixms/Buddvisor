@@ -216,5 +216,24 @@ class BaseLLMProvider {
   }
 }
 
+/**
+ * Cached prompt tokens from an OpenAI-compatible usage block.
+ * OpenAI/xAI/Kimi/OpenRouter: usage.prompt_tokens_details.cached_tokens.
+ * DeepSeek: usage.prompt_cache_hit_tokens.
+ * @param {object|null|undefined} usage - Provider usage object
+ * @returns {number}
+ */
+function cachedTokensFromUsage(usage) {
+  if (!usage || typeof usage !== 'object') return 0;
+  const n = Number(
+    usage.prompt_tokens_details?.cached_tokens
+    ?? usage.prompt_cache_hit_tokens
+    ?? usage.cached_tokens
+    ?? 0
+  );
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 BaseLLMProvider.extractTextFromContent = extractTextFromContent;
+BaseLLMProvider.cachedTokensFromUsage = cachedTokensFromUsage;
 module.exports = BaseLLMProvider;

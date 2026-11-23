@@ -10,8 +10,13 @@ function zeroUsage() {
 
 /**
  * Read a normalized provider response usage block.
+ * `inputTokens` is the full prompt size. `cachedInputTokens` is the part of it the
+ * provider served from its prompt cache (cache reads only; Claude cache writes are
+ * included in `inputTokens` but not counted as cached). The field is present only
+ * when the provider reported a cache read, so callers that compare the three base
+ * fields see an unchanged shape; read it as `usage.cachedInputTokens || 0`.
  * @param {object} response
- * @returns {{ inputTokens: number, outputTokens: number, tokensUsed: number }}
+ * @returns {{ inputTokens: number, outputTokens: number, tokensUsed: number, cachedInputTokens?: number }}
  */
 function usageFromResponse(response) {
   let inputTokens = response?.usage?.input_tokens || 0;
@@ -20,7 +25,10 @@ function usageFromResponse(response) {
   if (inputTokens === 0 && outputTokens === 0 && tokensUsed > 0) {
     outputTokens = tokensUsed;
   }
-  return { inputTokens, outputTokens, tokensUsed };
+  const usage = { inputTokens, outputTokens, tokensUsed };
+  const cachedInputTokens = Math.min(inputTokens, response?.usage?.cached_input_tokens || 0);
+  if (cachedInputTokens > 0) usage.cachedInputTokens = cachedInputTokens;
+  return usage;
 }
 
 /**

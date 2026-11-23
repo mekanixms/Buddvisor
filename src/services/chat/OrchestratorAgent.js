@@ -19,6 +19,15 @@ const BaseLLMProvider = require('../../providers/BaseLLMProvider');
 const { expandPromptMacros } = require('../../utils/promptMacros');
 const { usageFromResponse, tokenRow, mergeTokenRows } = require('./tokenUsage');
 const { compactionOptions, compactMessagesIfNeeded } = require('./contextCompaction');
+const {
+  estimateMessagesTokens: estimateLoopMessagesTokens,
+  estimateLoopTokens,
+  resultCeilingChars,
+  capToolResult,
+  resolveFoldMarks,
+  createToolLoopState,
+  foldToolRounds,
+} = require('./toolLoopContext');
 const { orchestratorToolContext } = require('../../utils/orchestratorIdentity');
 const DecisionRouter = require('./DecisionRouter');
 
@@ -26,6 +35,21 @@ const DOCUMENT_ADMIN_TOOL = 'manage_agent_documents';
 const TOOL_ADMIN_TOOL = 'manage_agent_tools';
 const TELEGRAM_SEND_TOOL = 'send_to_telegram';
 const TELEGRAM_SEND_HINT = `\n\n## Telegram files\n\nWhen the user asks to send, upload, or attach a file to the linked Telegram chat, call ${TELEGRAM_SEND_TOOL} with the workspace path or the document filename. That uploads the real file. Do not embed it as HTML, a base64 image, or a card that only says the file is attached.`;
+
+const DEFAULT_TOOL_LOOP_MAX_ROUNDS = 100;
+
+/**
+ * Hard cap on tool rounds per user turn. Every round is a full request, so this
+ * is the only bound on cost. TOOL_LOOP_MAX_ROUNDS overrides the default of 100.
+ */
+function toolLoopMaxRounds() {
+  const n = Number(process.env.TOOL_LOOP_MAX_ROUNDS);
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_TOOL_LOOP_MAX_ROUNDS;
+}
+
+const TOOL_LOOP_CAP_NOTICE = (rounds) =>
+  `[System] The tool-call limit for this turn (${rounds} rounds) has been reached. Do not call any more tools. ` +
+  'Reply to the user now: say what you completed, what is still open, and what you need from them to continue.';
 
 function telegramSendRule(toolNames) {
   if (!(toolNames || []).includes(TELEGRAM_SEND_TOOL)) return '';
@@ -1330,11 +1354,13 @@ ${agentJsonList}
       compactPercent = null,
       compactLabel = null,
     } = options;
-    const maxIterations = 100; // Prevent infinite loops
+    // Hard bound on tool rounds per user turn (every round is a full request).
+    const maxIterations = toolLoopMaxRounds();
     let iterations = 0;
     let totalTokensUsed = 0;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
+    let totalCachedInputTokens = 0;
     const toolCalls = [];
     const allowedToolNameSet = Array.isArray(allowedToolNames) ? new Set(allowedToolNames) : null;
     const parallelToolNameSet = Array.isArray(parallelToolNames) ? new Set(parallelToolNames) : null;
@@ -1360,8 +1386,39 @@ ${agentJsonList}
       onChunk('\n[Context] Prior context was compacted to fit the model window.\n');
     }
 
+    // Within one turn the request stays append-only so every round's prefix is the
+    // previous request (a provider prompt-cache hit). Only a batched fold of the
+    // oldest tool rounds, or one oversized result, ever rewrites the transcript.
+    const loopState = createToolLoopState(workingMessages);
+    const resultCeiling = resultCeilingChars(contextWindowTokens);
+    const loopLabel = compactLabel || 'agent';
+
+    // Options shared by every model call in this loop.
+    const buildChatOpts = () => {
+      const chatOpts = { tools };
+      if (usePromptCache) {
+        chatOpts.usePromptCache = true;
+        // End of prior history: the cache breakpoint that survives a fold.
+        if (loopState.cacheStableIndex >= 0) chatOpts.cacheStableIndex = loopState.cacheStableIndex;
+      }
+      if (conversationId) chatOpts.conversationId = conversationId;
+      return chatOpts;
+    };
+
     while (iterations < maxIterations) {
       iterations++;
+
+      if (iterations > 1) {
+        const baseTokens = estimateLoopMessagesTokens(workingMessages.slice(0, loopState.baseLength));
+        const marks = resolveFoldMarks({ baseTokens, contextWindowTokens, compactPercent });
+        const fold = foldToolRounds(workingMessages, loopState, marks);
+        if (fold.folded) {
+          logger.info(`Tool loop fold (${loopLabel}): folded ${fold.foldedRounds} oldest rounds, loop transcript ~${fold.before} -> ~${fold.after} tokens (high ${marks.high}, low ${marks.low}), ${loopState.foldedRounds} rounds folded so far`);
+          if (stream && onChunk) {
+            onChunk('\n[Context] Older tool calls were compacted.\n');
+          }
+        }
+      }
 
       let response;
       if (stream && onChunk && iterations === 1) {
@@ -1370,9 +1427,7 @@ ${agentJsonList}
         logger.info(`=== EXECUTING WITH TOOLS (Streaming, Iteration ${iterations}) ===`);
         const execToolsLine = (tools && tools.length > 0) ? '\nTools: ' + tools.map(t => t.name).join(', ') : '';
         promptsLogger.info(`\n\n=== EXECUTING WITH TOOLS (Streaming, Iteration ${iterations}) ===\n` + JSON.stringify(workingMessages, null, 2) + execToolsLine);
-        const chatOpts = { tools };
-        if (usePromptCache) chatOpts.usePromptCache = true;
-        if (conversationId) chatOpts.conversationId = conversationId;
+        const chatOpts = buildChatOpts();
         response = await provider.streamChat(workingMessages, (chunk) => {
           // Pass the text content to the outer callback; normalize in case content is array/object
           if (chunk.type === 'text' && chunk.content != null) {
@@ -1385,9 +1440,7 @@ ${agentJsonList}
         logger.info(`=== EXECUTING WITH TOOLS (Iteration ${iterations}) ===`);
         const execToolsLine = (tools && tools.length > 0) ? '\nTools: ' + tools.map(t => t.name).join(', ') : '';
         promptsLogger.info(`\n\n=== EXECUTING WITH TOOLS (Iteration ${iterations}) ===\n` + JSON.stringify(workingMessages, null, 2) + execToolsLine);
-        const chatOpts = { tools };
-        if (usePromptCache) chatOpts.usePromptCache = true;
-        if (conversationId) chatOpts.conversationId = conversationId;
+        const chatOpts = buildChatOpts();
         response = await provider.chat(workingMessages, chatOpts);
       }
 
@@ -1395,6 +1448,15 @@ ${agentJsonList}
       totalInputTokens += callUsage.inputTokens;
       totalOutputTokens += callUsage.outputTokens;
       totalTokensUsed += callUsage.tokensUsed;
+      const roundCached = callUsage.cachedInputTokens || 0;
+      totalCachedInputTokens += roundCached;
+
+      // One line per round: what the provider billed as input, how much of it was
+      // a cache read, and how the request splits into base and loop transcript.
+      logger.info(
+        `Tool loop round ${iterations} (${loopLabel}): input=${callUsage.inputTokens} cached=${roundCached} output=${callUsage.outputTokens} ` +
+        `base~${estimateLoopMessagesTokens(workingMessages.slice(0, loopState.baseLength))} loop~${estimateLoopTokens(workingMessages, loopState.baseLength)} folds=${loopState.folds}`
+      );
 
       // Check if the response includes tool use
       // Different providers use different stop/finish reasons:
@@ -1472,12 +1534,22 @@ ${agentJsonList}
             result: toolResult,
           });
 
-          // Add tool result to conversation
+          // Add tool result to conversation. Only a single result over the ceiling is
+          // cut (safety net for e.g. a 10 MB read_file); normal results go in whole.
+          const rawResultContent = JSON.stringify(toolResult.success ? toolResult.result : { error: toolResult.error });
+          let resultContent = rawResultContent;
+          if (typeof rawResultContent === 'string') {
+            const capped = capToolResult(rawResultContent, resultCeiling);
+            if (capped.truncated) {
+              logger.warn(`Tool result for ${toolName} cut by ${capped.omitted} characters (ceiling ${resultCeiling})`);
+              resultContent = capped.content;
+            }
+          }
           const toolResultMessage = {
             role: 'tool',
             tool_call_id: toolCall.id,
             tool_name: toolName, // Required for Gemini provider
-            content: JSON.stringify(toolResult.success ? toolResult.result : { error: toolResult.error }),
+            content: resultContent,
           };
           workingMessages.push(toolResultMessage);
           logger.info(`=== TOOL RESULT ADDED: ${toolName} ===`);
@@ -1523,17 +1595,41 @@ ${agentJsonList}
         tokensUsed: totalTokensUsed,
         inputTokens: totalInputTokens,
         outputTokens: totalOutputTokens,
+        cachedInputTokens: totalCachedInputTokens,
         toolCalls,
       };
     }
 
-    // Max iterations reached
-    logger.warn('Max tool iterations reached');
+    // Round cap reached. Ask once for a status report instead of discarding the
+    // work. The tools stay in the request (some providers reject tool blocks
+    // without tool definitions) but any tool call in the reply is ignored.
+    logger.warn(`Max tool iterations reached (${maxIterations}) for ${loopLabel}`);
+    let capContent = 'I was unable to complete the task due to too many tool calls. Please try a simpler request.';
+    try {
+      const wrapUp = [
+        ...workingMessages,
+        { role: 'user', content: TOOL_LOOP_CAP_NOTICE(maxIterations) },
+      ];
+      const wrapUpResponse = await provider.chat(wrapUp, buildChatOpts());
+      const wrapUpUsage = usageFromResponse(wrapUpResponse);
+      totalInputTokens += wrapUpUsage.inputTokens;
+      totalOutputTokens += wrapUpUsage.outputTokens;
+      totalTokensUsed += wrapUpUsage.tokensUsed;
+      totalCachedInputTokens += wrapUpUsage.cachedInputTokens || 0;
+      const wrapUpText = BaseLLMProvider.extractTextFromContent(wrapUpResponse?.content) || '';
+      if (wrapUpText.trim()) {
+        capContent = wrapUpText;
+        if (stream && onChunk) onChunk(`\n${wrapUpText}`);
+      }
+    } catch (wrapUpError) {
+      logger.warn(`Tool loop wrap-up call failed for ${loopLabel}: ${wrapUpError.message || wrapUpError}`);
+    }
     return {
-      content: 'I was unable to complete the task due to too many tool calls. Please try a simpler request.',
+      content: capContent,
       tokensUsed: totalTokensUsed,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
+      cachedInputTokens: totalCachedInputTokens,
       toolCalls,
     };
   }

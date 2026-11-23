@@ -140,6 +140,98 @@ class ClaudeProvider extends BaseLLMProvider {
   }
 
   /**
+   * Normalize an Anthropic usage block. Anthropic's `input_tokens` excludes tokens
+   * read from or written to the prompt cache, so the full prompt size is the sum.
+   * `cached_input_tokens` is only the cache-read part.
+   * @param {object} usage - Raw usage (response.usage or message_start usage)
+   * @param {number} [outputTokens] - Overrides usage.output_tokens (streaming)
+   */
+  static normalizeUsage(usage, outputTokens) {
+    const cacheRead = usage?.cache_read_input_tokens || 0;
+    const cacheWrite = usage?.cache_creation_input_tokens || 0;
+    const input = (usage?.input_tokens || 0) + cacheRead + cacheWrite;
+    const output = outputTokens != null ? outputTokens : (usage?.output_tokens || 0);
+    return {
+      input_tokens: input,
+      output_tokens: output,
+      total_tokens: input + output,
+      cached_input_tokens: cacheRead,
+    };
+  }
+
+  /**
+   * Copy of a Claude message with a cache breakpoint on its last content block.
+   * A string body becomes one text block. Returns the message unchanged when there
+   * is nothing cacheable (empty text), so the request never carries an empty block.
+   */
+  static withCacheBreakpoint(message) {
+    if (!message) return message;
+    const cacheControl = { type: 'ephemeral' };
+    if (typeof message.content === 'string') {
+      if (!message.content) return message;
+      return {
+        ...message,
+        content: [{ type: 'text', text: message.content, cache_control: cacheControl }],
+      };
+    }
+    if (Array.isArray(message.content) && message.content.length > 0) {
+      const blocks = message.content.slice();
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === 'text' && !last.text) return message;
+      blocks[blocks.length - 1] = { ...last, cache_control: cacheControl };
+      return { ...message, content: blocks };
+    }
+    return message;
+  }
+
+  /**
+   * Put prompt-cache breakpoints on a request (at most four, the API limit):
+   *  1. the last tool definition (tool list is stable for a whole turn)
+   *  2. the system prompt
+   *  3. the end of prior history (`options.cacheStableIndex`, an index into the
+   *     original `messages`), so that prefix survives when the tool loop rewrites
+   *     what comes after it
+   *  4. the last message, which moves forward every tool round
+   * Nothing the caller passed in is mutated.
+   * @param {object} requestParams - Request being built (system/tools/messages are replaced)
+   * @param {string|null} system
+   * @param {Array} originalMessages - Messages as given to chat()/streamChat()
+   * @param {object} options
+   */
+  applyPromptCache(requestParams, system, originalMessages, options) {
+    if (system) {
+      requestParams.system = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
+    }
+
+    if (Array.isArray(requestParams.tools) && requestParams.tools.length > 0) {
+      const tools = requestParams.tools.slice();
+      const lastIdx = tools.length - 1;
+      tools[lastIdx] = { ...tools[lastIdx], cache_control: { type: 'ephemeral' } };
+      requestParams.tools = tools;
+    }
+
+    const formatted = requestParams.messages;
+    if (!Array.isArray(formatted) || formatted.length === 0) return;
+    const lastIdx = formatted.length - 1;
+    const marks = new Set([lastIdx]);
+
+    const stable = options.cacheStableIndex;
+    if (Number.isInteger(stable) && stable >= 0 && Array.isArray(originalMessages)) {
+      // System messages are removed by formatMessages; every other message maps 1:1.
+      let nonSystem = 0;
+      for (let i = 0; i <= stable && i < originalMessages.length; i++) {
+        if (originalMessages[i] && originalMessages[i].role !== 'system') nonSystem++;
+      }
+      const stableIdx = nonSystem - 1;
+      if (stableIdx >= 0 && stableIdx < lastIdx) marks.add(stableIdx);
+    }
+
+    requestParams.messages = formatted.map((msg, i) => (
+      marks.has(i) ? ClaudeProvider.withCacheBreakpoint(msg) : msg
+    ));
+  }
+
+  /**
    * Parse Claude's response to standardized format
    */
   parseResponse(response) {
@@ -159,11 +251,7 @@ class ClaudeProvider extends BaseLLMProvider {
       content,
       tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
       stop_reason: response.stop_reason || 'unknown',
-      usage: {
-        input_tokens: response.usage?.input_tokens || 0,
-        output_tokens: response.usage?.output_tokens || 0,
-        total_tokens: (response.usage?.input_tokens || 0) + (response.usage?.output_tokens || 0),
-      },
+      usage: ClaudeProvider.normalizeUsage(response.usage),
       model: response.model,
     };
   }
@@ -181,14 +269,7 @@ class ClaudeProvider extends BaseLLMProvider {
     };
 
     if (system) {
-      if (options.usePromptCache) {
-        requestParams.system = [
-          { type: 'text', text: system },
-          { type: 'text', text: '', cache_control: { type: 'ephemeral' } },
-        ];
-      } else {
-        requestParams.system = system;
-      }
+      requestParams.system = system;
     }
 
     if (options.temperature !== undefined) {
@@ -206,6 +287,10 @@ class ClaudeProvider extends BaseLLMProvider {
       requestParams.tools = options.tools;
     }
 
+    if (options.usePromptCache) {
+      this.applyPromptCache(requestParams, system, messages, options);
+    }
+
     try {
       // Validate client before making request
       if (!this.client || !this.client.messages) {
@@ -219,7 +304,7 @@ class ClaudeProvider extends BaseLLMProvider {
       });
 
       const parsed = this.parseResponse(response);
-      logger.debug(`Claude response: tokens=${parsed.usage.input_tokens}/${parsed.usage.output_tokens}, stop_reason=${parsed.stop_reason}`);
+      logger.debug(`Claude response: tokens=${parsed.usage.input_tokens}/${parsed.usage.output_tokens} (cached ${parsed.usage.cached_input_tokens}), stop_reason=${parsed.stop_reason}`);
 
       return parsed;
     } catch (error) {
@@ -249,14 +334,7 @@ class ClaudeProvider extends BaseLLMProvider {
     };
 
     if (system) {
-      if (options.usePromptCache) {
-        requestParams.system = [
-          { type: 'text', text: system },
-          { type: 'text', text: '', cache_control: { type: 'ephemeral' } },
-        ];
-      } else {
-        requestParams.system = system;
-      }
+      requestParams.system = system;
     }
 
     if (options.temperature !== undefined) {
@@ -270,6 +348,10 @@ class ClaudeProvider extends BaseLLMProvider {
       requestParams.tools = options.tools;
     }
 
+    if (options.usePromptCache) {
+      this.applyPromptCache(requestParams, system, messages, options);
+    }
+
     try {
       // Validate client before making request
       if (!this.client || !this.client.messages) {
@@ -279,7 +361,7 @@ class ClaudeProvider extends BaseLLMProvider {
       logger.debug(`Claude stream request: model=${requestParams.model}, tools=${options.tools?.length || 0}, usePromptCache=${!!options.usePromptCache}`);
 
       let fullContent = '';
-      let inputTokens = 0;
+      let startUsage = null;
       let outputTokens = 0;
       let finishReason = 'unknown';
       const toolCalls = [];
@@ -317,7 +399,7 @@ class ClaudeProvider extends BaseLLMProvider {
             currentToolUse = null;
           }
         } else if (event.type === 'message_start') {
-          inputTokens = event.message?.usage?.input_tokens || 0;
+          startUsage = event.message?.usage || null;
         } else if (event.type === 'message_delta') {
           outputTokens = event.usage?.output_tokens || 0;
           finishReason = event.delta?.stop_reason || finishReason;
@@ -328,18 +410,14 @@ class ClaudeProvider extends BaseLLMProvider {
         content: fullContent,
         tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
         stop_reason: finishReason,
-        usage: {
-          input_tokens: inputTokens,
-          output_tokens: outputTokens,
-          total_tokens: inputTokens + outputTokens,
-        },
+        usage: ClaudeProvider.normalizeUsage(startUsage, outputTokens),
       };
 
       if (onChunk) {
         onChunk({ type: 'done', result });
       }
 
-      logger.debug(`Claude stream complete: tokens=${inputTokens}/${outputTokens}, stop_reason=${finishReason}`);
+      logger.debug(`Claude stream complete: tokens=${result.usage.input_tokens}/${outputTokens} (cached ${result.usage.cached_input_tokens}), stop_reason=${finishReason}`);
 
       return result;
     } catch (error) {
