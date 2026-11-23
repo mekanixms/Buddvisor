@@ -880,6 +880,15 @@ class="form-control form-control-sm orchestrator-tool-config-input text-center"
                         <div class="form-text">Maximum tokens in an orchestrator answer (default 4096).</div>
                       </div>
                     </div>
+                    <div class="row mb-3">
+                      <div class="col-md-6">
+                        <label class="form-label" for="config-orchestrator-summary-max-tokens">Summary max tokens</label>
+                        <input type="number" class="form-control" id="config-orchestrator-summary-max-tokens"
+                               value="${this.getOrchestratorSummaryMaxTokens(this.currentSession.orchestrator_provider_config)}"
+                               min="1" max="128000">
+                        <div class="form-text">Tokens allowed when the orchestrator summarizes the conversation before calling a specialist. Includes thinking. Default 2048.</div>
+                      </div>
+                    </div>
 
                     <div class="mb-3">
                       <div class="form-check form-switch">
@@ -2759,6 +2768,21 @@ class="form-control form-control-sm orchestrator-tool-config-input text-center"
   }
 
   /**
+   * Max tokens for the specialist handoff summary. Blank config uses 2048.
+   */
+  getOrchestratorSummaryMaxTokens(config) {
+    if (!config) return 2048;
+    try {
+      const parsedConfig = typeof config === 'string' ? JSON.parse(config) : config;
+      const n = Number(parsedConfig.summaryMaxTokens);
+      if (Number.isInteger(n) && n >= 1 && n <= 128000) return n;
+    } catch (e) {
+      // Ignore parsing errors
+    }
+    return 2048;
+  }
+
+  /**
    * Keep only the decision providers the server accepts.
    */
   normalizeDecisionProvider(provider) {
@@ -3254,6 +3278,11 @@ class="form-control form-control-sm orchestrator-tool-config-input text-center"
       orchestratorConfig.maxTokens = Number.isInteger(maxTokensRaw) && maxTokensRaw >= 1 && maxTokensRaw <= 128000
         ? maxTokensRaw
         : 4096;
+
+      const summaryMaxTokensRaw = parseInt(document.getElementById('config-orchestrator-summary-max-tokens')?.value, 10);
+      orchestratorConfig.summaryMaxTokens = Number.isInteger(summaryMaxTokensRaw) && summaryMaxTokensRaw >= 1 && summaryMaxTokensRaw <= 128000
+        ? summaryMaxTokensRaw
+        : 2048;
 
       // Prompt caching (user enables if model supports it)
       const enablePromptCacheEl = document.getElementById('config-orchestrator-enable-prompt-cache');

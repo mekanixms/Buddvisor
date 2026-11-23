@@ -14,13 +14,18 @@ const {
   storedCapabilities,
 } = require('../../utils/modelCapabilities');
 
-function assertOrchestratorMaxTokens(config) {
-  if (!config || config.maxTokens == null || config.maxTokens === '') return;
-  const n = Number(config.maxTokens);
+function assertTokenCap(config, key, label) {
+  if (!config || config[key] == null || config[key] === '') return;
+  const n = Number(config[key]);
   if (!Number.isInteger(n) || n < 1 || n > 128000) {
-    throw new Error('Orchestrator max output tokens must be between 1 and 128000');
+    throw new Error(`${label} must be between 1 and 128000`);
   }
-  config.maxTokens = n;
+  config[key] = n;
+}
+
+function assertOrchestratorMaxTokens(config) {
+  assertTokenCap(config, 'maxTokens', 'Orchestrator max output tokens');
+  assertTokenCap(config, 'summaryMaxTokens', 'Orchestrator summary max tokens');
 }
 
 function nullableText(value, maxLen, label) {

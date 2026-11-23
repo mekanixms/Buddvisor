@@ -521,7 +521,7 @@ Summary:`;
     promptsLogger.info('\n\n=== CONVERSATION SUMMARY PROMPT ===\n' + JSON.stringify(summaryMessages, null, 2));
 
     try {
-      const chatOptions = { maxTokens: 300 };
+      const chatOptions = { maxTokens: this.getOrchestratorSummaryMaxTokens(session) };
       if (session.orchestrator_provider_config?.enablePromptCache) {
         chatOptions.usePromptCache = true;
         chatOptions.conversationId = conversationIdForCache(session.id, null);
@@ -1784,6 +1784,16 @@ Always recommend consulting with a CPA for specific tax advice.`,
     const n = Number(session?.orchestrator_provider_config?.maxTokens);
     if (Number.isInteger(n) && n >= 1 && n <= 128000) return n;
     return 4096;
+  }
+
+  /**
+   * Max tokens for the background summary sent to a specialist.
+   * Sized for a thinking model plus a short summary. Unset uses 2048.
+   */
+  static getOrchestratorSummaryMaxTokens(session) {
+    const n = Number(session?.orchestrator_provider_config?.summaryMaxTokens);
+    if (Number.isInteger(n) && n >= 1 && n <= 128000) return n;
+    return 2048;
   }
 
   /**
