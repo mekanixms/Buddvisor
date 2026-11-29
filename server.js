@@ -4,6 +4,7 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const bodyParser = require('body-parser');
 const path = require('path');
+const { execFileSync } = require('child_process');
 require('dotenv').config();
 
 const errorHandler = require('./src/middleware/errorHandler');
@@ -134,15 +135,36 @@ app.use('/api/conversation', conversationRoutes);
 app.use('/api/artifacts', artifactsRoutes);
 app.use('/api/telegram', telegramRoutes);
 
+/**
+ * Commit that was checked out when this process started.
+ * A later commit is not the code this process is running.
+ * @returns {string|null}
+ */
+function readGitCommit() {
+  try {
+    const hash = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: __dirname,
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return /^[0-9a-f]{40}$/i.test(hash) ? hash : null;
+  } catch (error) {
+    logger.debug(`Git commit unavailable: ${error.message}`);
+    return null;
+  }
+}
+
+const gitCommit = readGitCommit();
+
 // Public app info for the user-menu About dialog
 app.get('/api/about', (req, res) => {
-  const pkg = require('./package.json');
   const repository = (process.env.GITHUB_REPO_URL || 'https://github.com/mekanixms/Buddvisor.git').replace(/\.git$/, '');
   res.json({
     success: true,
     data: {
       name: 'Buddvisor',
-      version: pkg.version,
+      commit: gitCommit,
       repository,
     },
   });

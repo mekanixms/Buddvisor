@@ -297,24 +297,24 @@ function showSettings() {
 }
 
 /**
- * About dialog: app version and the GitHub repository.
+ * About dialog: git commit and the GitHub repository.
  */
 async function showAbout() {
   const existing = document.getElementById('aboutModal');
   if (existing) existing.remove();
 
-  let version = '';
+  let commit = '';
   let repository = 'https://github.com/mekanixms/Buddvisor';
   try {
     const response = await api.get('/about');
-    if (response?.data?.version) version = response.data.version;
+    if (response?.data?.commit) commit = response.data.commit;
     if (response?.data?.repository) repository = response.data.repository;
   } catch (error) {
     console.error('Error loading about info:', error);
   }
 
-  const versionLine = version
-    ? `<p class="mb-2">Version <strong>${escapeHtml(version)}</strong></p>`
+  const commitLine = commit
+    ? `<p class="mb-2">Commit <code class="user-select-all">${escapeHtml(commit)}</code></p>`
     : '';
 
   document.body.insertAdjacentHTML('beforeend', `
@@ -326,7 +326,7 @@ async function showAbout() {
             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
           </div>
           <div class="modal-body">
-            ${versionLine}
+            ${commitLine}
             <p class="mb-0">
               <a href="${escapeHtml(repository)}" target="_blank" rel="noopener noreferrer">
                 <i class="bi bi-github me-1"></i>${escapeHtml(repository.replace(/\.git$/, ''))}
