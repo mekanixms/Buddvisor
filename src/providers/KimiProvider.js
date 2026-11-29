@@ -146,6 +146,18 @@ class KimiProvider extends BaseLLMProvider {
     return thinkingModels.some(m => model?.toLowerCase().includes(m.toLowerCase()));
   }
 
+  /**
+   * Thinking models reject every temperature except 1, and reject other sampling args.
+   * Other Kimi models receive temperature and top_p only when one was set.
+   */
+  applyKimiSampling(requestParams, options, model) {
+    if (this.isThinkingModel(model)) {
+      requestParams.temperature = 1;
+      return;
+    }
+    this.assignSampling(requestParams, options);
+  }
+
   async chat(messages, options = {}) {
     const formattedMessages = this.formatMessages(messages);
     const model = options.model || this.model;
@@ -156,8 +168,7 @@ class KimiProvider extends BaseLLMProvider {
       max_tokens: options.maxTokens || this.maxTokens,
     };
 
-    // Kimi API only allows temperature = 1 for this model; ignore config/options to avoid 400
-    requestParams.temperature = 1;
+    this.applyKimiSampling(requestParams, options, model);
 
     if (options.tools && options.tools.length > 0) {
       requestParams.tools = this.formatTools(options.tools);
@@ -193,8 +204,7 @@ class KimiProvider extends BaseLLMProvider {
       max_tokens: options.maxTokens || this.maxTokens,
     };
 
-    // Kimi API only allows temperature = 1 for this model; ignore config/options to avoid 400
-    requestParams.temperature = 1;
+    this.applyKimiSampling(requestParams, options, model);
 
     if (options.tools && options.tools.length > 0) {
       requestParams.tools = this.formatTools(options.tools);

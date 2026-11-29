@@ -9,6 +9,7 @@ const logger = require('../../utils/logger');
 const { parseOptionalContextTokens } = require('../chat/contextCompaction');
 const AgentService = require('../agents/AgentService');
 const LlamaCppProvider = require('../../providers/LlamaCppProvider');
+const { normalizeSamplingParams, pickSamplingParams } = require('../../providers/samplingParams');
 const {
   parseStoredCapabilitiesJson,
   storedCapabilities,
@@ -26,6 +27,13 @@ function assertTokenCap(config, key, label) {
 function assertOrchestratorMaxTokens(config) {
   assertTokenCap(config, 'maxTokens', 'Orchestrator max output tokens');
   assertTokenCap(config, 'summaryMaxTokens', 'Orchestrator summary max tokens');
+}
+
+function assertOrchestratorSampling(config) {
+  const errors = normalizeSamplingParams(config);
+  if (errors.length > 0) {
+    throw new Error(errors.join(', '));
+  }
 }
 
 function nullableText(value, maxLen, label) {
@@ -193,6 +201,7 @@ class SessionService {
         LlamaCppProvider.applyAlias(orchestrator_provider_config);
       }
       assertOrchestratorMaxTokens(orchestrator_provider_config);
+      assertOrchestratorSampling(orchestrator_provider_config);
       if (orchestrator_provider_config && Object.keys(orchestrator_provider_config).length > 0) {
         encryptedConfig = encrypt(JSON.stringify(orchestrator_provider_config));
       }
@@ -316,8 +325,8 @@ class SessionService {
           const safeConfig = {
             model: cfg.model,
             maxTokens: cfg.maxTokens,
-            temperature: cfg.temperature,
             hasApiKey: !!cfg.apiKey,
+            ...pickSamplingParams(cfg),
             ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
           };
 
@@ -446,8 +455,8 @@ class SessionService {
         const safeConfig = {
           model: cfg.model,
           maxTokens: cfg.maxTokens,
-          temperature: cfg.temperature,
           hasApiKey: !!cfg.apiKey,
+          ...pickSamplingParams(cfg),
           ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
         };
         return {
@@ -641,6 +650,7 @@ class SessionService {
           LlamaCppProvider.applyAlias(updates.orchestrator_provider_config);
         }
         assertOrchestratorMaxTokens(updates.orchestrator_provider_config);
+        assertOrchestratorSampling(updates.orchestrator_provider_config);
         if (updates.orchestrator_provider_config && Object.keys(updates.orchestrator_provider_config).length > 0) {
           allowedUpdates.orchestrator_provider_config = encrypt(
             JSON.stringify(updates.orchestrator_provider_config)

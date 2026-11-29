@@ -9,6 +9,7 @@ const KimiProvider = require('./KimiProvider');
 const LlamaCppProvider = require('./LlamaCppProvider');
 const OpenRouterProvider = require('./OpenRouterProvider');
 const logger = require('../utils/logger');
+const { normalizeSamplingParams } = require('./samplingParams');
 
 /**
  * Factory for creating LLM provider instances
@@ -221,11 +222,10 @@ class ProviderFactory {
       }
     }
 
-    // Validate temperature
-    if (config.temperature !== undefined) {
-      if (typeof config.temperature !== 'number' || config.temperature < 0 || config.temperature > 2) {
-        errors.push('Temperature must be a number between 0 and 2');
-      }
+    // Blank sampling fields are removed. Out-of-range values are rejected.
+    // null clears a field when an update is merged onto the stored config.
+    if (config && typeof config === 'object') {
+      errors.push(...normalizeSamplingParams(config));
     }
 
     // Validate maxTokens

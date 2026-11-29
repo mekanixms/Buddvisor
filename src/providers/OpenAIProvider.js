@@ -193,17 +193,9 @@ class OpenAIProvider extends BaseLLMProvider {
       requestParams.max_tokens = maxTokens;
     }
 
-    // Only set temperature for older models (newer models only support default of 1)
+    // Newer models only accept their built-in sampling defaults.
     if (!this.usesMaxCompletionTokens(model)) {
-      if (options.temperature !== undefined) {
-        requestParams.temperature = options.temperature;
-      } else if (this.temperature !== undefined) {
-        requestParams.temperature = this.temperature;
-      }
-    }
-
-    if (options.topP !== undefined) {
-      requestParams.top_p = options.topP;
+      this.assignSampling(requestParams, options);
     }
 
     if (options.stop) {
@@ -262,13 +254,9 @@ class OpenAIProvider extends BaseLLMProvider {
       requestParams.max_tokens = maxTokens;
     }
 
-    // Only set temperature for older models (newer models only support default of 1)
+    // Newer models only accept their built-in sampling defaults.
     if (!this.usesMaxCompletionTokens(model)) {
-      if (options.temperature !== undefined) {
-        requestParams.temperature = options.temperature;
-      } else if (this.temperature !== undefined) {
-        requestParams.temperature = this.temperature;
-      }
+      this.assignSampling(requestParams, options);
     }
 
     // Add tools if provided (convert from Claude format to OpenAI format)

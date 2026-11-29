@@ -1,4 +1,5 @@
 const logger = require('../utils/logger');
+const { SAMPLING_FIELDS, samplingNumber } = require('./samplingParams');
 
 /**
  * Extract plain text from content that may be string, array of blocks, or object.
@@ -30,7 +31,10 @@ class BaseLLMProvider {
    * @param {string} config.apiKey - API key for the provider
    * @param {string} config.model - Model identifier
    * @param {number} config.maxTokens - Maximum tokens for responses
-   * @param {number} config.temperature - Temperature for sampling
+   * @param {number} [config.temperature] - Temperature for sampling. Omitted when unset.
+   * @param {number} [config.top_p] - Nucleus sampling. Omitted when unset.
+   * @param {number} [config.top_k] - Top-k sampling. Omitted when unset.
+   * @param {number} [config.min_p] - Min-p sampling. Omitted when unset.
    */
   constructor(config = {}) {
     if (new.target === BaseLLMProvider) {
@@ -40,7 +44,10 @@ class BaseLLMProvider {
     this.apiKey = config.apiKey;
     this.model = config.model || this.getDefaultModel();
     this.maxTokens = config.maxTokens || 4096;
-    this.temperature = config.temperature ?? 0.7;
+    this.temperature = samplingNumber(config.temperature);
+    this.topP = samplingNumber(config.top_p ?? config.topP);
+    this.topK = samplingNumber(config.top_k ?? config.topK);
+    this.minP = samplingNumber(config.min_p ?? config.minP);
     this.timeout = config.timeout || 60000;
 
     this.validateConfig();
@@ -52,6 +59,48 @@ class BaseLLMProvider {
    */
   getType() {
     throw new Error('getType() must be implemented by subclass');
+  }
+
+  /**
+   * Which sampling arguments this provider's API accepts.
+   * @returns {'openai'|'local'|'claude'|'gemini'|'qwen'|'openrouter'}
+   */
+  getSamplingProfile() {
+    return 'openai';
+  }
+
+  /**
+   * Write saved or per-call sampling values onto a request object.
+   * A value is written only when the caller or the saved config set one.
+   * Per-call options win. An option of 0 is a real value.
+   * @param {object} target
+   * @param {object} [options]
+   * @param {string} [profile] - Override getSamplingProfile for this call
+   * @returns {object}
+   */
+  assignSampling(target, options = {}, profile = null) {
+    if (!target || typeof target !== 'object') return target;
+    const fields = SAMPLING_FIELDS[profile || this.getSamplingProfile()];
+    if (!fields) return target;
+
+    const opts = options || {};
+    const read = (optionKeys, stored) => {
+      for (const key of optionKeys) {
+        if (!Object.prototype.hasOwnProperty.call(opts, key)) continue;
+        const n = samplingNumber(opts[key]);
+        if (n !== undefined) return n;
+      }
+      return samplingNumber(stored);
+    };
+    const write = (destKey, value) => {
+      if (destKey && value !== undefined) target[destKey] = value;
+    };
+
+    if (fields.temperature) write(fields.temperature, read(['temperature'], this.temperature));
+    if (fields.top_p) write(fields.top_p, read(['topP', 'top_p'], this.topP));
+    if (fields.top_k) write(fields.top_k, read(['topK', 'top_k'], this.topK));
+    if (fields.min_p) write(fields.min_p, read(['minP', 'min_p'], this.minP));
+    return target;
   }
 
   /**

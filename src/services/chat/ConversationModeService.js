@@ -9,6 +9,7 @@ const ConversationRound = require('../../models/ConversationRound');
 const AgentService = require('../agents/AgentService');
 const ProviderFactory = require('../../providers/ProviderFactory');
 const OpenRouterProvider = require('../../providers/OpenRouterProvider');
+const { copySamplingParams } = require('../../providers/samplingParams');
 const OrchestratorAgent = require('./OrchestratorAgent');
 const { toolRegistry } = require('../tools/ToolRegistry');
 const { syncAssignedDocumentsToWorkspace } = require('../tools/localWorkingFolderTool');
@@ -586,6 +587,7 @@ Guidelines:
       Object.assign(providerConfig, OpenRouterProvider.runtimeFields(source));
       if (!providerConfig.baseURL && baseURL) providerConfig.baseURL = baseURL;
     }
+    copySamplingParams(providerConfig, parsedConfig);
 
     return ProviderFactory.create(providerType, providerConfig);
   }

@@ -2,6 +2,7 @@ const Agent = require('../../models/Agent');
 const { ProviderFactory } = require('../../providers');
 const OpenRouterProvider = require('../../providers/OpenRouterProvider');
 const LlamaCppProvider = require('../../providers/LlamaCppProvider');
+const { pickSamplingParams } = require('../../providers/samplingParams');
 const { encrypt, decrypt } = require('../../utils/crypto');
 const logger = require('../../utils/logger');
 const { fetchModelCapabilities, normalizeRepoId } = require('../integrations/huggingFaceModelService');
@@ -589,10 +590,10 @@ class AgentService {
     const safeConfig = {
       model: config.model,
       maxTokens: config.maxTokens,
-      temperature: config.temperature,
       timeout: config.timeout,
       enablePromptCache: !!config.enablePromptCache,
       hasApiKey: !!config.apiKey,
+      ...pickSamplingParams(config),
     };
     if (config.openrouterSort) {
       safeConfig.openrouterSort = config.openrouterSort;

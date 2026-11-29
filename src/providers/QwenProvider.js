@@ -22,6 +22,10 @@ class QwenProvider extends BaseLLMProvider {
     return 'qwen';
   }
 
+  getSamplingProfile() {
+    return 'qwen';
+  }
+
   getDefaultModel() {
     return 'qwen-plus';
   }
@@ -132,11 +136,7 @@ class QwenProvider extends BaseLLMProvider {
       max_tokens: options.maxTokens || this.maxTokens,
     };
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
+    this.assignSampling(requestParams, options);
 
     if (options.tools && options.tools.length > 0) {
       requestParams.tools = this.formatTools(options.tools);
@@ -166,11 +166,7 @@ class QwenProvider extends BaseLLMProvider {
       max_tokens: options.maxTokens || this.maxTokens,
     };
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
+    this.assignSampling(requestParams, options);
 
     if (options.tools && options.tools.length > 0) {
       requestParams.tools = this.formatTools(options.tools);

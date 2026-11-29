@@ -23,6 +23,10 @@ class OllamaProvider extends BaseLLMProvider {
     return 'ollama';
   }
 
+  getSamplingProfile() {
+    return 'local';
+  }
+
   getDefaultModel() {
     return 'llama3.1';
   }
@@ -485,17 +489,7 @@ class OllamaProvider extends BaseLLMProvider {
       },
     };
 
-    if (options.temperature !== undefined || this.temperature !== undefined) {
-      requestBody.options.temperature = options.temperature ?? this.temperature;
-    }
-
-    if (options.topP !== undefined) {
-      requestBody.options.top_p = options.topP;
-    }
-
-    if (options.topK !== undefined) {
-      requestBody.options.top_k = options.topK;
-    }
+    this.assignSampling(requestBody.options, options);
 
     if (options.tools && options.tools.length > 0 && this.supportsTools(model)) {
       requestBody.tools = this.formatTools(options.tools);
@@ -537,9 +531,7 @@ class OllamaProvider extends BaseLLMProvider {
       },
     };
 
-    if (options.temperature !== undefined || this.temperature !== undefined) {
-      requestBody.options.temperature = options.temperature ?? this.temperature;
-    }
+    this.assignSampling(requestBody.options, options);
 
     if (options.tools && options.tools.length > 0 && this.supportsTools(model)) {
       requestBody.tools = this.formatTools(options.tools);

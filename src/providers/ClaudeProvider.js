@@ -47,6 +47,10 @@ class ClaudeProvider extends BaseLLMProvider {
     return 'claude';
   }
 
+  getSamplingProfile() {
+    return 'claude';
+  }
+
   getDefaultModel() {
     return 'claude-3-5-sonnet-20241022';
   }
@@ -272,11 +276,7 @@ class ClaudeProvider extends BaseLLMProvider {
       requestParams.system = system;
     }
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
+    this.assignSampling(requestParams, options);
 
     if (options.stopSequences) {
       requestParams.stop_sequences = options.stopSequences;
@@ -337,11 +337,7 @@ class ClaudeProvider extends BaseLLMProvider {
       requestParams.system = system;
     }
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
+    this.assignSampling(requestParams, options);
 
     // Add tools if provided
     if (options.tools && options.tools.length > 0) {

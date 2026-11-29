@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const AgentService = require('../agents/AgentService');
 const ProviderFactory = require('../../providers/ProviderFactory');
 const OpenRouterProvider = require('../../providers/OpenRouterProvider');
+const { copySamplingParams } = require('../../providers/samplingParams');
 const { toolRegistry } = require('../tools/ToolRegistry');
 const { toolExecutor } = require('../tools/ToolExecutor');
 const { syncAssignedDocumentsToWorkspace } = require('../tools/localWorkingFolderTool');
@@ -238,6 +239,7 @@ class OrchestratorAgent {
     if (providerType === 'openrouter') {
       Object.assign(providerConfig, OpenRouterProvider.runtimeFields(session.orchestrator_provider_config));
     }
+    copySamplingParams(providerConfig, session.orchestrator_provider_config);
 
     const provider = ProviderFactory.create(providerType, providerConfig);
 
@@ -520,7 +522,8 @@ Which agent(s) should handle this request?`,
     if (providerType === 'openrouter') {
       Object.assign(providerConfig, OpenRouterProvider.runtimeFields(session.orchestrator_provider_config));
     }
-    
+    copySamplingParams(providerConfig, session.orchestrator_provider_config);
+
     const provider = ProviderFactory.create(providerType, providerConfig);
 
     // Build conversation text for summarization
@@ -845,6 +848,7 @@ Summary:`;
     if (providerType === 'openrouter') {
       Object.assign(providerConfig, OpenRouterProvider.runtimeFields(session.orchestrator_provider_config));
     }
+    copySamplingParams(providerConfig, session.orchestrator_provider_config);
 
     const provider = ProviderFactory.create(providerType, providerConfig);
 
@@ -991,6 +995,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
     } else if (providerType === 'openrouter') {
       Object.assign(providerConfig, OpenRouterProvider.runtimeFields(session.orchestrator_provider_config));
     }
+    copySamplingParams(providerConfig, session.orchestrator_provider_config);
     const provider = ProviderFactory.create(providerType, providerConfig);
 
     // Orchestrator tools (assigned in Configure Session → Tools) + synthetic delegate tool

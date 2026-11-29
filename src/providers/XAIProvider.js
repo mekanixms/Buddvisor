@@ -163,15 +163,7 @@ class XAIProvider extends BaseLLMProvider {
       max_tokens: options.maxTokens || this.maxTokens,
     };
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
-
-    if (options.topP !== undefined) {
-      requestParams.top_p = options.topP;
-    }
+    this.assignSampling(requestParams, options);
 
     if (options.stop) {
       requestParams.stop = options.stop;
@@ -226,11 +218,7 @@ class XAIProvider extends BaseLLMProvider {
       stream_options: { include_usage: true },
     };
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
+    this.assignSampling(requestParams, options);
 
     // Add tools if provided (convert from Claude format to OpenAI format)
     if (options.tools && options.tools.length > 0) {

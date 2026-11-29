@@ -73,6 +73,10 @@ class OpenRouterProvider extends BaseLLMProvider {
     return 'openrouter';
   }
 
+  getSamplingProfile() {
+    return 'openrouter';
+  }
+
   getDefaultModel() {
     return OpenRouterProvider.DEFAULT_MODEL;
   }
@@ -213,11 +217,7 @@ class OpenRouterProvider extends BaseLLMProvider {
       requestParams.stream_options = { include_usage: true };
     }
 
-    if (options.temperature !== undefined) {
-      requestParams.temperature = options.temperature;
-    } else if (this.temperature !== undefined) {
-      requestParams.temperature = this.temperature;
-    }
+    this.assignSampling(requestParams, options);
 
     if (options.tools && options.tools.length > 0) {
       requestParams.tools = this.formatTools(options.tools);

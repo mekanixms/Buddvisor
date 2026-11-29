@@ -375,25 +375,47 @@ class AgentManager {
 
                 <div class="row mb-3">
                   <div class="col-md-6">
-                    <label class="form-label">Max Tokens</label>
+                    <label class="form-label" for="agent-max-tokens">Max Tokens</label>
                     <input type="number" class="form-control" id="agent-max-tokens"
                            value="${agent?.provider_config?.maxTokens || 4096}" min="1" max="128000">
                   </div>
                   <div class="col-md-6">
-                    <label class="form-label">Temperature</label>
-                    <input type="number" class="form-control" id="agent-temperature"
-                           value="${agent?.provider_config?.temperature ?? 0.7}" min="0" max="2" step="0.1">
-                  </div>
-                </div>
-
-                <div class="row mb-3">
-                  <div class="col-md-6">
-                    <label class="form-label">Timeout (ms)</label>
+                    <label class="form-label" for="agent-timeout">Timeout (ms)</label>
                     <input type="number" class="form-control" id="agent-timeout"
                            value="${agent?.provider_config?.timeout || 60000}" min="1000" max="600000" step="1000">
                     <div class="form-text">Request timeout in milliseconds (default: 60000 = 60 seconds)</div>
                   </div>
                 </div>
+
+                <div class="row mb-3">
+                  <div class="col-md-6">
+                    <label class="form-label" for="agent-temperature">Temperature</label>
+                    <input type="number" class="form-control" id="agent-temperature"
+                           value="${this.samplingValue(agent?.provider_config?.temperature)}"
+                           min="0" max="2" step="0.05" placeholder="Model default">
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label" for="agent-top-p">Top P</label>
+                    <input type="number" class="form-control" id="agent-top-p"
+                           value="${this.samplingValue(agent?.provider_config?.top_p)}"
+                           min="0" max="1" step="0.01" placeholder="Model default">
+                  </div>
+                </div>
+                <div class="row mb-3">
+                  <div class="col-md-6">
+                    <label class="form-label" for="agent-top-k">Top K</label>
+                    <input type="number" class="form-control" id="agent-top-k"
+                           value="${this.samplingValue(agent?.provider_config?.top_k)}"
+                           min="0" max="100000" step="1" placeholder="Model default">
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label" for="agent-min-p">Min P</label>
+                    <input type="number" class="form-control" id="agent-min-p"
+                           value="${this.samplingValue(agent?.provider_config?.min_p)}"
+                           min="0" max="1" step="0.01" placeholder="Model default">
+                  </div>
+                </div>
+                <p class="form-text mb-3">Leave a field blank to use the model's own default. A value is sent only when you set it. Ollama, llama.cpp, and OpenRouter accept all four. Claude, Gemini, and Qwen also accept Top K. OpenAI, xAI, and DeepSeek accept Temperature and Top P. Newer OpenAI models keep their built-in sampling, and Kimi thinking models stay at temperature 1.</p>
 
                 <div class="mb-3">
                   <div class="form-check form-switch">
@@ -1108,6 +1130,29 @@ class AgentManager {
   }
 
   /**
+   * Blank sampling inputs stay empty so the model default is used.
+   * @param {*} value
+   * @returns {string}
+   */
+  samplingValue(value) {
+    if (value == null || value === '') return '';
+    const n = Number(value);
+    return Number.isFinite(n) ? String(n) : '';
+  }
+
+  /**
+   * @param {string} id
+   * @param {boolean} [integer]
+   * @returns {number|null} null clears a stored value on save
+   */
+  readSamplingInput(id, integer = false) {
+    const raw = document.getElementById(id)?.value?.trim() ?? '';
+    if (!raw) return null;
+    const n = integer ? parseInt(raw, 10) : Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  /**
    * Save agent (create or update)
    */
   async saveAgent() {
@@ -1141,7 +1186,10 @@ class AgentManager {
       provider_config: {
         model: modelValue || undefined,
         maxTokens: parseInt(document.getElementById('agent-max-tokens').value) || 4096,
-        temperature: parseFloat(document.getElementById('agent-temperature').value) ?? 0.7,
+        temperature: this.readSamplingInput('agent-temperature'),
+        top_p: this.readSamplingInput('agent-top-p'),
+        top_k: this.readSamplingInput('agent-top-k', true),
+        min_p: this.readSamplingInput('agent-min-p'),
         timeout: parseInt(document.getElementById('agent-timeout').value) || 60000,
         enablePromptCache: document.getElementById('agent-enable-prompt-cache')?.checked || false,
       },

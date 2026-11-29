@@ -12,11 +12,14 @@ class GeminiProvider extends BaseLLMProvider {
     this.genAI = new GoogleGenerativeAI(this.apiKey);
     this.generationConfig = {
       maxOutputTokens: this.maxTokens,
-      temperature: this.temperature,
     };
   }
 
   getType() {
+    return 'gemini';
+  }
+
+  getSamplingProfile() {
     return 'gemini';
   }
 
@@ -242,9 +245,7 @@ class GeminiProvider extends BaseLLMProvider {
         maxOutputTokens: options.maxTokens || this.maxTokens,
       },
     };
-    if (options.temperature !== undefined) {
-      modelConfig.generationConfig.temperature = options.temperature;
-    }
+    this.assignSampling(modelConfig.generationConfig, options);
     if (systemInstruction) {
       modelConfig.systemInstruction = systemInstruction;
     }

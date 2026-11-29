@@ -890,6 +890,36 @@ class="form-control form-control-sm orchestrator-tool-config-input text-center"
                       </div>
                     </div>
 
+                    <div class="row mb-3">
+                      <div class="col-md-6">
+                        <label class="form-label" for="config-orchestrator-temperature">Temperature</label>
+                        <input type="number" class="form-control" id="config-orchestrator-temperature"
+                               value="${this.samplingValue(this.currentSession.orchestrator_provider_config?.temperature)}"
+                               min="0" max="2" step="0.05" placeholder="Model default">
+                      </div>
+                      <div class="col-md-6">
+                        <label class="form-label" for="config-orchestrator-top-p">Top P</label>
+                        <input type="number" class="form-control" id="config-orchestrator-top-p"
+                               value="${this.samplingValue(this.currentSession.orchestrator_provider_config?.top_p)}"
+                               min="0" max="1" step="0.01" placeholder="Model default">
+                      </div>
+                    </div>
+                    <div class="row mb-3">
+                      <div class="col-md-6">
+                        <label class="form-label" for="config-orchestrator-top-k">Top K</label>
+                        <input type="number" class="form-control" id="config-orchestrator-top-k"
+                               value="${this.samplingValue(this.currentSession.orchestrator_provider_config?.top_k)}"
+                               min="0" max="100000" step="1" placeholder="Model default">
+                      </div>
+                      <div class="col-md-6">
+                        <label class="form-label" for="config-orchestrator-min-p">Min P</label>
+                        <input type="number" class="form-control" id="config-orchestrator-min-p"
+                               value="${this.samplingValue(this.currentSession.orchestrator_provider_config?.min_p)}"
+                               min="0" max="1" step="0.01" placeholder="Model default">
+                      </div>
+                    </div>
+                    <p class="form-text mb-3">Leave a field blank to use the model's own default. A value is sent only when you set it. Ollama, llama.cpp, and OpenRouter accept all four. Claude, Gemini, and Qwen also accept Top K. OpenAI, xAI, and DeepSeek accept Temperature and Top P. Newer OpenAI models keep their built-in sampling, and Kimi thinking models stay at temperature 1.</p>
+
                     <div class="mb-3">
                       <div class="form-check form-switch">
                         <input class="form-check-input" type="checkbox" id="config-orchestrator-enable-prompt-cache"
@@ -2713,6 +2743,29 @@ class="form-control form-control-sm orchestrator-tool-config-input text-center"
   }
 
   /**
+   * Blank sampling inputs stay empty so the model default is used.
+   * @param {*} value
+   * @returns {string}
+   */
+  samplingValue(value) {
+    if (value == null || value === '') return '';
+    const n = Number(value);
+    return Number.isFinite(n) ? String(n) : '';
+  }
+
+  /**
+   * @param {string} id
+   * @param {boolean} [integer]
+   * @returns {number|null}
+   */
+  readSamplingInput(id, integer = false) {
+    const raw = document.getElementById(id)?.value?.trim() ?? '';
+    if (!raw) return null;
+    const n = integer ? parseInt(raw, 10) : Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  /**
    * Get orchestrator API key from config or empty string
    */
   getOrchestratorApiKey(config) {
@@ -3283,6 +3336,15 @@ class="form-control form-control-sm orchestrator-tool-config-input text-center"
       orchestratorConfig.summaryMaxTokens = Number.isInteger(summaryMaxTokensRaw) && summaryMaxTokensRaw >= 1 && summaryMaxTokensRaw <= 128000
         ? summaryMaxTokensRaw
         : 2048;
+
+      const temperature = this.readSamplingInput('config-orchestrator-temperature');
+      const topP = this.readSamplingInput('config-orchestrator-top-p');
+      const topK = this.readSamplingInput('config-orchestrator-top-k', true);
+      const minP = this.readSamplingInput('config-orchestrator-min-p');
+      if (temperature != null) orchestratorConfig.temperature = temperature;
+      if (topP != null) orchestratorConfig.top_p = topP;
+      if (topK != null) orchestratorConfig.top_k = topK;
+      if (minP != null) orchestratorConfig.min_p = minP;
 
       // Prompt caching (user enables if model supports it)
       const enablePromptCacheEl = document.getElementById('config-orchestrator-enable-prompt-cache');

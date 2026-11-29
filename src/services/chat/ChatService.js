@@ -13,6 +13,7 @@ const Document = require('../../models/Document');
 const { toolExecutor } = require('../tools/ToolExecutor');
 const BaseLLMProvider = require('../../providers/BaseLLMProvider');
 const OpenRouterProvider = require('../../providers/OpenRouterProvider');
+const { copySamplingParams, pickSamplingParams } = require('../../providers/samplingParams');
 const logger = require('../../utils/logger');
 const { expandPromptMacros } = require('../../utils/promptMacros');
 const { usageFromResponse, tokenRow } = require('./tokenUsage');
@@ -625,6 +626,7 @@ class ChatService {
     if (providerType === 'openrouter') {
       Object.assign(providerConfig, OpenRouterProvider.runtimeFields(parsedOrchestratorConfig));
     }
+    copySamplingParams(providerConfig, parsedOrchestratorConfig);
 
     const provider = ProviderFactory.create(providerType, providerConfig);
 
@@ -925,7 +927,7 @@ Provide clear, accurate responses. If you're unsure about something, say so.`, {
         model,
         timeout: Math.max(Number(configuredTimeout) || 0, SUMMARY_CALL_TIMEOUT_MS),
         maxTokens: OrchestratorAgent.getOrchestratorMaxTokens(session),
-        ...(cfg.temperature != null ? { temperature: cfg.temperature } : {}),
+        ...pickSamplingParams(cfg),
         ...(llamaCppBaseURL ? { baseURL: llamaCppBaseURL } : {}),
         ...(providerType === 'openrouter' ? OpenRouterProvider.runtimeFields(cfg) : {}),
       });
