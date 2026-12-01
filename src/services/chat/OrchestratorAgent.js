@@ -29,7 +29,12 @@ const {
   createToolLoopState,
   foldToolRounds,
 } = require('./toolLoopContext');
-const { orchestratorToolContext } = require('../../utils/orchestratorIdentity');
+const {
+  orchestratorToolContext,
+  orchestratorIdentitySentence,
+  orchestratorTargetSentence,
+  orchestratorAgentId,
+} = require('../../utils/orchestratorIdentity');
 const DecisionRouter = require('./DecisionRouter');
 
 const DOCUMENT_ADMIN_TOOL = 'manage_agent_documents';
@@ -885,7 +890,8 @@ Summary:`;
       : '';
     const telegramSendHint = orchestratorToolNames.includes(TELEGRAM_SEND_TOOL) ? TELEGRAM_SEND_HINT : '';
 
-    const systemPrompt = expandPromptMacros(`You are a helpful assistant for a small multi agent AI application. Provide clear, accurate, and practical advice.${initialContext}${agentSummary}${documentAdminHint}${toolAdminHint}${telegramSendHint}
+    const identity = orchestratorIdentitySentence(session.id);
+    const systemPrompt = expandPromptMacros(`You are a helpful assistant for a small multi agent AI application. ${identity} Provide clear, accurate, and practical advice.${initialContext}${agentSummary}${documentAdminHint}${toolAdminHint}${telegramSendHint}
 
 Agent Details (JSON):
 ${agentJsonList}
@@ -1012,7 +1018,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
         properties: {
           agent_id: {
             type: 'number',
-            description: 'The numeric ID of the agent to delegate to (see "Your Team" list).',
+            description: 'The numeric ID of a specialist agent (see "Your Team" list). Your own orchestrator id is not a delegation target.',
           },
           task: {
             type: 'string',
@@ -1071,6 +1077,12 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
       }
 
       const agentId = parseInt(input.agent_id, 10);
+      if (agentId === orchestratorAgentId(session.id)) {
+        return {
+          success: false,
+          error: `Agent id ${agentId} is you, the orchestrator. Answer this yourself instead of delegating. Specialist ids: ${agents.map(a => `${a.id} (${a.name})`).join(', ') || 'none'}.`,
+        };
+      }
       const agent = agents.find(a => a.id === agentId);
       if (!agent) {
         return {
@@ -1179,7 +1191,8 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
       : '';
     const sendFileRule = telegramSendRule(orchestratorToolNames);
 
-    const systemPrompt = expandPromptMacros(`You are the lead agent (orchestrator) of a multi-agent advisory team. You are the only team member who sees the full conversation history, and you are responsible for the final answer to the user.${initialContext}
+    const identity = orchestratorIdentitySentence(session.id);
+    const systemPrompt = expandPromptMacros(`You are the lead agent (orchestrator) of a multi-agent advisory team. ${identity} You are the only team member who sees the full conversation history, and you are responsible for the final answer to the user.${initialContext}
 
 ## Your Team
 
@@ -1676,7 +1689,10 @@ ${agentJsonList}
         ? `\n\n--- Relevant Document Context ---\n${documentContext}\n--- End Document Context ---\nUse this context when relevant to the user's question.`
         : '';
 
-      return expand(`${prompt}${summarySection}${docSection}${processedMediaSection}${assignedDocsSymlinkNote}${telegramSendHint}`);
+      const orchestratorIdNote = session && session.id
+        ? `\n\n${orchestratorTargetSentence(session.id)}`
+        : '';
+      return expand(`${prompt}${orchestratorIdNote}${summarySection}${docSection}${processedMediaSection}${assignedDocsSymlinkNote}${telegramSendHint}`);
     }
 
     // Fallback to old behavior for backwards compatibility
@@ -1689,7 +1705,8 @@ ${agentJsonList}
     const teamMembersSection = allAgents && allAgents.length > 1
       ? `\n\n--- Team Members ---\nYou are part of a team of specialized agents. Here are your team members you can collaborate with:\n\n${this.buildAgentJsonList_forAgents(allAgents)}\n\nYou can reference these team members when their expertise would be helpful, or when the user's question spans multiple areas of expertise. Use @team_member_name to reference a team member by name.`
       : '';
-    const orchestratorSection = `\n\n--- The Team leader is the Orchestrator; He is the main assistant for the project and he is helping the user with the project. He will assign tasks to the team members and keep track of the tasks for the project and each agent and will look for ways to measure the progress of the project.  ---\n`;
+    const orchestratorIdNote = session && session.id ? ` ${orchestratorTargetSentence(session.id)}` : '';
+    const orchestratorSection = `\n\n--- The Team leader is the Orchestrator; He is the main assistant for the project and he is helping the user with the project. He will assign tasks to the team members and keep track of the tasks for the project and each agent and will look for ways to measure the progress of the project.${orchestratorIdNote}  ---\n`;
   
     
     const summarySection = conversationSummary

@@ -4,6 +4,7 @@
 
 const { decrypt } = require('./crypto');
 const { snapshotDateTime } = require('./datetimeFormat');
+const { orchestratorAgentId } = require('./orchestratorIdentity');
 const logger = require('./logger');
 
 const MACRO_RE = /\{%\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\(([^%]*?)\))?\s*%\}/g;
@@ -81,7 +82,7 @@ function buildMacroContext(opts = {}) {
     model: String(model || ''),
     agentName: agent ? (agent.name || '') : 'Orchestrator',
     agentRole: agent ? (agent.role || '') : 'orchestrator',
-    agentId: agent ? (agent.id ?? '') : 'orchestrator',
+    agentId: agent ? (agent.id ?? '') : (orchestratorAgentId(session.id) ?? ''),
     sessionName: session.name || '',
     sessionId: session.id ?? '',
     orchestrationMode: session.orchestration_mode || 'route',
@@ -186,7 +187,7 @@ const MACRO_HELP = [
   '{%date%} {%time%} {%iso_datetime%} {%unix%} {%timezone%} {%weekday%}',
   '{%year%} {%month%} {%day%}',
   '{%model%} {%provider%} — this agent/orchestrator LLM',
-  '{%agent_name%} {%agent_role%} {%agent_id%}',
+  '{%agent_name%} {%agent_role%} {%agent_id%} — numeric id; the orchestrator id is the negative session id',
   '{%session_name%} {%session_id%} {%orchestration_mode%}',
   '{%user_id%} {%tools%} — assigned tools for this caller',
 ].join('\n');

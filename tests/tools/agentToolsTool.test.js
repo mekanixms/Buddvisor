@@ -83,7 +83,10 @@ describe('manage_agent_tools handler', () => {
     delete process.env.ENABLED_TOOLS;
     WorkSession.getAgents.mockResolvedValue(agents);
     WorkSession.getToolAgentAssignments.mockResolvedValue([]);
+    WorkSession.getOrchestratorToolAssignments.mockResolvedValue([]);
     WorkSession.addToolAgentAssignment.mockResolvedValue('created');
+    WorkSession.addOrchestratorToolAssignment.mockResolvedValue('created');
+    WorkSession.removeOrchestratorToolAssignment.mockResolvedValue(true);
     WorkSession.removeToolAgentAssignment.mockResolvedValue(true);
   });
 
@@ -91,6 +94,15 @@ describe('manage_agent_tools handler', () => {
     const res = await handler({ action: 'list' }, { ...ctx, agentId: 10 });
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/orchestrator/);
+  });
+
+  it('assigns a tool to the orchestrator id', async () => {
+    const res = await handler({ action: 'assign', tools: ['web_search'], agents: ['-1'] }, ctx);
+
+    expect(res.success).toBe(true);
+    expect(WorkSession.addOrchestratorToolAssignment).toHaveBeenCalledWith(1, 'web_search', null);
+    expect(WorkSession.addToolAgentAssignment).not.toHaveBeenCalled();
+    expect(res.results[0]).toMatchObject({ agent_id: -1, agent_name: 'Orchestrator', assigned: ['web_search'] });
   });
 
   it('assigns a tool to an agent and refreshes storage links', async () => {
@@ -182,7 +194,7 @@ describe('manage_agent_tools handler', () => {
 
     expect(res.success).toBe(false);
     expect(res.unmatched_agents).toEqual(['@Nobody']);
-    expect(res.available_agents).toEqual(['Tax Advisor (id 10)', 'Accountant (id 11)']);
+    expect(res.available_agents).toEqual(['Tax Advisor (id 10)', 'Accountant (id 11)', 'Orchestrator (id -1)']);
   });
 
   it('rejects an invalid tool_config', async () => {

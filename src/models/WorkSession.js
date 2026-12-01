@@ -557,6 +557,60 @@ class WorkSession {
   }
 
   /**
+   * Assign one tool to the session orchestrator. A given config replaces the stored one.
+   * @returns {Promise<'created'|'updated'|'unchanged'>}
+   */
+  static async addOrchestratorToolAssignment(sessionId, toolName, toolConfig = null) {
+    try {
+      const configJson = toolConfig
+        ? (typeof toolConfig === 'string' ? toolConfig : JSON.stringify(toolConfig))
+        : null;
+      const existing = await dbGet(
+        `SELECT tool_config FROM session_orchestrator_tools
+         WHERE session_id = ? AND tool_name = ?`,
+        [sessionId, toolName]
+      );
+      if (!existing) {
+        await dbRun(
+          `INSERT INTO session_orchestrator_tools (session_id, tool_name, tool_config)
+           VALUES (?, ?, ?)`,
+          [sessionId, toolName, configJson]
+        );
+        return 'created';
+      }
+      if (configJson !== null && configJson !== existing.tool_config) {
+        await dbRun(
+          `UPDATE session_orchestrator_tools SET tool_config = ?
+           WHERE session_id = ? AND tool_name = ?`,
+          [configJson, sessionId, toolName]
+        );
+        return 'updated';
+      }
+      return 'unchanged';
+    } catch (error) {
+      logger.error('Error adding orchestrator tool assignment:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Remove one tool from the session orchestrator.
+   * @returns {Promise<boolean>}
+   */
+  static async removeOrchestratorToolAssignment(sessionId, toolName) {
+    try {
+      const result = await dbRun(
+        'DELETE FROM session_orchestrator_tools WHERE session_id = ? AND tool_name = ?',
+        [sessionId, toolName]
+      );
+      return (result?.changes || 0) > 0;
+    } catch (error) {
+      logger.error('Error removing orchestrator tool assignment:', error);
+      throw error;
+    }
+  }
+
+  /**
    * Remove all tool assignments for an agent in a session
    */
   static async removeToolAssignmentsForAgent(sessionId, agentId) {

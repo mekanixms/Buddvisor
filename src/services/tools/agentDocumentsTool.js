@@ -7,7 +7,7 @@
 
 const { toolRegistry } = require('./ToolRegistry');
 const WorkSession = require('../../models/WorkSession');
-const { isOrchestratorContext } = require('../../utils/orchestratorIdentity');
+const { isOrchestratorContext, orchestratorAgentId } = require('../../utils/orchestratorIdentity');
 const Document = require('../../models/Document');
 const logger = require('../../utils/logger');
 
@@ -67,24 +67,37 @@ function normalizeAgentName(value) {
 }
 
 /**
- * Resolve an agent reference ("@Tax Advisor", "tax advisor", "12") against the session agents.
+ * Resolve an agent reference ("@Tax Advisor", "tax advisor", "12", "-4", "@Orchestrator")
+ * against the session agents. The session orchestrator matches its id, "orchestrator",
+ * and "assistant" when no specialist uses that name.
  * @returns {{agent: object|null, ambiguous: object[]}}
  */
-function resolveAgent(rawRef, agents) {
+function resolveAgent(rawRef, agents, sessionId = null) {
   const ref = stripDecorations(rawRef).replace(/^@+/, '').trim();
   if (!ref) return { agent: null, ambiguous: [] };
 
+  const orchId = sessionId != null ? orchestratorAgentId(sessionId) : null;
+  const orchestrator = orchId == null ? null : { id: orchId, name: 'Orchestrator', orchestrator: true };
   const name = normalizeAgentName(ref);
+
+  if (orchestrator && name === 'orchestrator') return { agent: orchestrator, ambiguous: [] };
+  if (orchestrator && name === 'assistant' && !agents.some((a) => normalizeAgentName(a.name) === 'assistant')) {
+    return { agent: orchestrator, ambiguous: [] };
+  }
+
   const exact = agents.filter((a) => normalizeAgentName(a.name) === name);
   if (exact.length === 1) return { agent: exact[0], ambiguous: [] };
   if (exact.length > 1) return { agent: null, ambiguous: exact };
 
-  if (/^\d+$/.test(ref)) {
-    const byId = agents.find((a) => a.id === parseInt(ref, 10));
+  if (/^-?\d+$/.test(ref)) {
+    const id = parseInt(ref, 10);
+    if (orchestrator && id === orchId) return { agent: orchestrator, ambiguous: [] };
+    const byId = agents.find((a) => a.id === id);
     if (byId) return { agent: byId, ambiguous: [] };
   }
 
-  const partial = agents.filter((a) => normalizeAgentName(a.name).includes(name));
+  const pool = orchestrator ? [...agents, orchestrator] : agents;
+  const partial = pool.filter((a) => normalizeAgentName(a.name).includes(name));
   if (partial.length === 1) return { agent: partial[0], ambiguous: [] };
   return { agent: null, ambiguous: partial };
 }
@@ -132,7 +145,8 @@ async function runList({ sessionId, userId, agents, documents }) {
     }
   }
 
-  const sessionDocIds = new Set((await Document.getBySession(sessionId)).map((d) => d.id));
+  const sessionDocs = await Document.getBySession(sessionId);
+  const sessionDocIds = new Set(sessionDocs.map((d) => d.id));
   const agentNamesByDoc = new Map();
   for (const agent of agents) {
     for (const doc of assignmentsByAgent.get(agent.id) || []) {
@@ -141,14 +155,25 @@ async function runList({ sessionId, userId, agents, documents }) {
     }
   }
 
+  const orchId = orchestratorAgentId(sessionId);
+  const listed = agents.map((a) => ({
+    id: a.id,
+    name: a.name,
+    documents: (assignmentsByAgent.get(a.id) || []).map(docSummary),
+  }));
+  if (orchId != null) {
+    listed.push({
+      id: orchId,
+      name: 'Orchestrator',
+      documents: sessionDocs.map(docSummary),
+    });
+  }
+
   return {
     success: true,
     action: 'list',
-    agents: agents.map((a) => ({
-      id: a.id,
-      name: a.name,
-      documents: (assignmentsByAgent.get(a.id) || []).map(docSummary),
-    })),
+    orchestrator_id: orchId,
+    agents: listed,
     library_total: filtered.length,
     library: filtered.slice(0, MAX_LIST_LIBRARY).map((d) => ({
       id: d.id,
@@ -175,7 +200,7 @@ async function runChange({ action, sessionId, userId, agents, documents, documen
   const unmatchedAgents = [];
   const ambiguousAgents = [];
   for (const ref of agentRefs) {
-    const { agent, ambiguous } = resolveAgent(ref, agents);
+    const { agent, ambiguous } = resolveAgent(ref, agents, sessionId);
     if (agent) {
       if (!targetAgents.some((a) => a.id === agent.id)) targetAgents.push(agent);
     } else if (ambiguous.length > 0) {
@@ -185,7 +210,11 @@ async function runChange({ action, sessionId, userId, agents, documents, documen
     }
   }
 
-  const availableAgents = agents.map((a) => `${a.name} (id ${a.id})`);
+  const orchId = orchestratorAgentId(sessionId);
+  const availableAgents = [
+    ...agents.map((a) => `${a.name} (id ${a.id})`),
+    ...(orchId != null ? [`Orchestrator (id ${orchId})`] : []),
+  ];
   if (targetAgents.length === 0) {
     return {
       success: false,
@@ -203,6 +232,7 @@ async function runChange({ action, sessionId, userId, agents, documents, documen
   const perAgentDocs = new Map();
   if (!isAssign) {
     for (const agent of targetAgents) {
+      if (agent.orchestrator) continue;
       perAgentDocs.set(agent.id, await Document.getBySessionAndAgent(sessionId, agent.id));
     }
   }
@@ -240,12 +270,33 @@ async function runChange({ action, sessionId, userId, agents, documents, documen
 
   const libraryResolved = isAssign ? resolveFor(library) : null;
 
+  const sessionDocs = await Document.getBySession(sessionId);
+
   for (const agent of targetAgents) {
-    const resolved = isAssign ? libraryResolved : resolveFor(perAgentDocs.get(agent.id) || []);
+    const orchestratorTarget = agent.orchestrator === true;
+    const resolved = isAssign
+      ? libraryResolved
+      : resolveFor(orchestratorTarget ? sessionDocs : (perAgentDocs.get(agent.id) || []));
     const changed = [];
     const unchanged = [];
 
     for (const doc of resolved.values()) {
+      if (orchestratorTarget) {
+        if (isAssign) {
+          const already = sessionDocs.some((d) => d.id === doc.id);
+          if (!already) {
+            await WorkSession.assignDocument(sessionId, doc.id);
+            sessionDocs.push(doc);
+            changed.push(docSummary(doc));
+          } else {
+            unchanged.push(docSummary(doc));
+          }
+        } else {
+          await WorkSession.removeDocument(sessionId, doc.id);
+          changed.push(docSummary(doc));
+        }
+        continue;
+      }
       if (isAssign) {
         const created = await WorkSession.addDocumentAgentAssignment(sessionId, agent.id, doc.id);
         // Agent documents must also belong to the session, as when saving Configure Session → Documents
@@ -286,8 +337,13 @@ async function runChange({ action, sessionId, userId, agents, documents, documen
     if (!isAssign && hadPerAgentAssignments && !hasPerAgentNow) {
       notes.push('No per-agent document assignments remain, so every agent falls back to seeing all session documents.');
     }
-    if (!isAssign) {
+    const removedOrchestrator = !isAssign && perAgentResults.some((r) => r.agent_id === orchId && r.removed.length > 0);
+    const removedSpecialist = !isAssign && perAgentResults.some((r) => r.agent_id !== orchId && r.removed.length > 0);
+    if (removedSpecialist) {
       notes.push('Removed documents stay in the session (the orchestrator can still see them); only the agent access was removed.');
+    }
+    if (removedOrchestrator) {
+      notes.push('Documents removed from the orchestrator were taken out of the session.');
     }
   }
 
@@ -327,7 +383,8 @@ function registerAgentDocumentsTool() {
       'Orchestrator only. Assign documents to, or remove documents from, the session\'s agents (same effect as Configure Session → Documents). ' +
       'Use it when the user says things like "assign report.* to @Tax Advisor" or "remove invoice.pdf from @Accountant". ' +
       'Documents are matched by filename (case-insensitive); wildcards * and ? are supported (e.g. "report.*", "*.pdf"). ' +
-      'Agents can be given by name (leading @ is fine) or numeric id. ' +
+      'Agents can be given by name (leading @ is fine) or numeric id. The session orchestrator is "Orchestrator" or its id (the negative session id). ' +
+      'Assigning a document to the orchestrator adds it to the session. Removing it from the orchestrator takes it out of the session. ' +
       'Actions: "assign" (searches the user\'s whole document library), "remove" (only the documents the agent currently has), ' +
       '"list" (shows each agent\'s documents and the library; optional "documents" filter). Call it once per request and report the outcome to the user.',
     category: 'session',
@@ -352,7 +409,7 @@ function registerAgentDocumentsTool() {
       },
       agents: {
         type: 'array',
-        description: 'Target agents by name (with or without a leading @) or numeric id, e.g. ["Tax Advisor"]. Required for assign and remove.',
+        description: 'Target agents by name (with or without a leading @) or numeric id. Use "Orchestrator" or the orchestrator id (negative session id) to add a document to, or remove it from, the session.',
         required: false,
         items: { type: 'string' },
       },
@@ -381,9 +438,6 @@ function registerAgentDocumentsTool() {
         return runList({ sessionId, userId, agents, documents });
       }
       if (action === 'assign' || action === 'remove') {
-        if (agents.length === 0) {
-          return { success: false, error: 'This session has no agents.' };
-        }
         return runChange({ action, sessionId, userId, agents, documents, documentIds, agentRefs });
       }
       return { success: false, error: `Unknown action: ${action}` };

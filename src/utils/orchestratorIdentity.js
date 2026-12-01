@@ -58,10 +58,34 @@ function orchestratorToolContext(session, extra = {}) {
   };
 }
 
+/**
+ * Sentence for the orchestrator's own prompt, so it can report and pass its id.
+ * @param {number} sessionId
+ * @returns {string}
+ */
+function orchestratorIdentitySentence(sessionId) {
+  const id = orchestratorAgentId(sessionId);
+  if (id == null) return '';
+  return `Your id is ${id}. Tools that take an agent id, including session_schedule target_agent_ids, use this number to invoke you. Omitting target_agent_ids runs every specialist and does not run you.`;
+}
+
+/**
+ * Sentence for a specialist prompt, so it can target the orchestrator by id.
+ * @param {number} sessionId
+ * @returns {string}
+ */
+function orchestratorTargetSentence(sessionId) {
+  const id = orchestratorAgentId(sessionId);
+  if (id == null) return '';
+  return `The session orchestrator's id is ${id}. Pass that id to tools that take an agent id, including session_schedule target_agent_ids, to run the job as the orchestrator.`;
+}
+
 module.exports = {
   orchestratorAgentId,
   isOrchestratorAgentId,
   isOrchestratorContext,
   workspaceAgentId,
   orchestratorToolContext,
+  orchestratorIdentitySentence,
+  orchestratorTargetSentence,
 };

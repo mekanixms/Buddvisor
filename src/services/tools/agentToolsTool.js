@@ -7,7 +7,7 @@
 
 const { toolRegistry } = require('./ToolRegistry');
 const WorkSession = require('../../models/WorkSession');
-const { isOrchestratorContext } = require('../../utils/orchestratorIdentity');
+const { isOrchestratorContext, orchestratorAgentId } = require('../../utils/orchestratorIdentity');
 const { resolveAgent, globToRegExp } = require('./agentDocumentsTool');
 const logger = require('../../utils/logger');
 
@@ -147,21 +147,39 @@ async function runList({ sessionId, agents, tools }) {
   const shownNames = new Set(shown.map((t) => t.name));
 
   const byAgent = groupByAgent(await WorkSession.getToolAgentAssignments(sessionId));
+  const orchestratorTools = await WorkSession.getOrchestratorToolAssignments(sessionId);
+  const orchId = orchestratorAgentId(sessionId);
 
-  return {
-    success: true,
-    action: 'list',
-    agents: agents.map((a) => ({
-      id: a.id,
-      name: a.name,
-      tools: (byAgent.get(a.id) || [])
+  const listed = agents.map((a) => ({
+    id: a.id,
+    name: a.name,
+    tools: (byAgent.get(a.id) || [])
+      .filter((t) => tools.length === 0 || shownNames.has(t.tool_name))
+      .map((t) => {
+        const entry = { name: t.tool_name };
+        if (t.tool_config) entry.config = maskConfig(t.tool_config);
+        return entry;
+      }),
+  }));
+  if (orchId != null) {
+    listed.push({
+      id: orchId,
+      name: 'Orchestrator',
+      tools: (orchestratorTools || [])
         .filter((t) => tools.length === 0 || shownNames.has(t.tool_name))
         .map((t) => {
           const entry = { name: t.tool_name };
           if (t.tool_config) entry.config = maskConfig(t.tool_config);
           return entry;
         }),
-    })),
+    });
+  }
+
+  return {
+    success: true,
+    action: 'list',
+    orchestrator_id: orchId,
+    agents: listed,
     available_tools: shown
       .filter((t) => !ORCHESTRATOR_ONLY_TOOLS.has(t.name))
       .map((t) => {
@@ -186,7 +204,7 @@ async function runChange({ action, sessionId, agents, tools, agentRefs, toolConf
   const unmatchedAgents = [];
   const ambiguousAgents = [];
   for (const ref of agentRefs) {
-    const { agent, ambiguous } = resolveAgent(ref, agents);
+    const { agent, ambiguous } = resolveAgent(ref, agents, sessionId);
     if (agent) {
       if (!targetAgents.some((a) => a.id === agent.id)) targetAgents.push(agent);
     } else if (ambiguous.length > 0) {
@@ -196,7 +214,11 @@ async function runChange({ action, sessionId, agents, tools, agentRefs, toolConf
     }
   }
 
-  const availableAgents = agents.map((a) => `${a.name} (id ${a.id})`);
+  const orchId = orchestratorAgentId(sessionId);
+  const availableAgents = [
+    ...agents.map((a) => `${a.name} (id ${a.id})`),
+    ...(orchId != null ? [`Orchestrator (id ${orchId})`] : []),
+  ];
   if (targetAgents.length === 0) {
     return {
       success: false,
@@ -219,18 +241,32 @@ async function runChange({ action, sessionId, agents, tools, agentRefs, toolConf
   }
 
   const skipped = [];
-  const toolNames = [];
+  const specialistToolNames = [];
+  const orchestratorToolNames = [];
+  const hasSpecialist = targetAgents.some((agent) => !agent.orchestrator);
+  const hasOrchestrator = targetAgents.some((agent) => agent.orchestrator);
   for (const name of resolvedTools.keys()) {
     if (isAssign && ORCHESTRATOR_ONLY_TOOLS.has(name)) {
-      skipped.push({ tool: name, reason: 'Orchestrator-only tool; it cannot be assigned to session agents.' });
+      if (hasSpecialist) {
+        skipped.push({ tool: name, reason: 'Orchestrator-only tool; it cannot be assigned to session agents.' });
+      }
+      if (hasOrchestrator) orchestratorToolNames.push(name);
     } else {
-      toolNames.push(name);
+      specialistToolNames.push(name);
+      if (hasOrchestrator) orchestratorToolNames.push(name);
     }
   }
 
   const before = groupByAgent(await WorkSession.getToolAgentAssignments(sessionId));
-  const existingFor = (agentId, toolName) =>
-    (before.get(agentId) || []).find((a) => a.tool_name === toolName) || null;
+  const orchestratorBefore = hasOrchestrator
+    ? await WorkSession.getOrchestratorToolAssignments(sessionId)
+    : [];
+  const existingFor = (agent, toolName) => {
+    if (agent.orchestrator) {
+      return (orchestratorBefore || []).find((a) => a.tool_name === toolName) || null;
+    }
+    return (before.get(agent.id) || []).find((a) => a.tool_name === toolName) || null;
+  };
 
   const perAgentResults = [];
   let totalChanged = 0;
@@ -242,21 +278,26 @@ async function runChange({ action, sessionId, agents, tools, agentRefs, toolConf
     const configUpdated = [];
     const needsConfig = [];
 
-    for (const toolName of toolNames) {
+    const namesForAgent = agent.orchestrator ? orchestratorToolNames : specialistToolNames;
+    for (const toolName of namesForAgent) {
       if (isAssign) {
-        const existing = existingFor(agent.id, toolName);
+        const existing = existingFor(agent, toolName);
         const effective = toolConfig || existing?.tool_config || null;
         const missing = missingConfigKeys(toolName, effective);
         if (missing.length > 0) {
           needsConfig.push({ tool: toolName, missing_config: missing });
           continue;
         }
-        const outcome = await WorkSession.addToolAgentAssignment(sessionId, agent.id, toolName, toolConfig);
+        const outcome = agent.orchestrator
+          ? await WorkSession.addOrchestratorToolAssignment(sessionId, toolName, toolConfig)
+          : await WorkSession.addToolAgentAssignment(sessionId, agent.id, toolName, toolConfig);
         if (outcome === 'created') changed.push(toolName);
         else if (outcome === 'updated') configUpdated.push(toolName);
         else unchanged.push(toolName);
       } else {
-        const removed = await WorkSession.removeToolAgentAssignment(sessionId, agent.id, toolName);
+        const removed = agent.orchestrator
+          ? await WorkSession.removeOrchestratorToolAssignment(sessionId, toolName)
+          : await WorkSession.removeToolAgentAssignment(sessionId, agent.id, toolName);
         (removed ? changed : unchanged).push(toolName);
       }
     }
@@ -288,8 +329,13 @@ async function runChange({ action, sessionId, agents, tools, agentRefs, toolConf
 
     if (isAssign) {
       const after = groupByAgent(await WorkSession.getToolAgentAssignments(sessionId));
+      const orchestratorAfter = hasOrchestrator
+        ? await WorkSession.getOrchestratorToolAssignments(sessionId)
+        : [];
       for (const agent of targetAgents) {
-        const names = (after.get(agent.id) || []);
+        const names = agent.orchestrator
+          ? (orchestratorAfter || []).map((a) => ({ tool_name: a.tool_name, tool_config: a.tool_config }))
+          : (after.get(agent.id) || []);
         const hasWorkspace = names.some((a) => a.tool_name === 'local_working_folder'
           && missingConfigKeys('local_working_folder', a.tool_config).length === 0);
         const dependents = names.map((a) => a.tool_name).filter((n) => REQUIRES_WORKSPACE.includes(n));
@@ -333,7 +379,7 @@ async function runChange({ action, sessionId, agents, tools, agentRefs, toolConf
   }
 
   logger.info(
-    `${TOOL_NAME} ${action}: session=${sessionId} agents=[${targetAgents.map((a) => a.name).join(', ')}] tools=[${toolNames.join(', ')}] changed=${totalChanged}`
+    `${TOOL_NAME} ${action}: session=${sessionId} agents=[${targetAgents.map((a) => a.name).join(', ')}] tools=[${[...new Set([...specialistToolNames, ...orchestratorToolNames])].join(', ')}] changed=${totalChanged}`
   );
   return result;
 }
@@ -345,6 +391,7 @@ function registerAgentToolsTool() {
       'Orchestrator only. Assign tools to, or remove tools from, the session\'s agents (same effect as Configure Session → Tools). ' +
       'Use it when the user says things like "give @Tax Advisor the web_search tool" or "remove terminal from @Accountant". ' +
       'Tools are matched by name (wildcards * and ? supported, e.g. "session_*"); agents by name (leading @ is fine) or numeric id. ' +
+      'The session orchestrator is "Orchestrator" or its id (the negative session id); assigning to that id writes the orchestrator\'s own tools. ' +
       'Some tools need a tool_config: sqlite_local_db {database_name}, local_working_folder {folder_name}, ' +
       'ef_api {base_url, username, password}, open_memory {base_url}. ' +
       'email needs tool_config {protocol, incoming_host, username, password, smtp_host} from Configure Session. ' +
@@ -367,7 +414,7 @@ function registerAgentToolsTool() {
       },
       agents: {
         type: 'array',
-        description: 'Target agents by name (with or without a leading @) or numeric id, e.g. ["Tax Advisor"]. Required for assign and remove.',
+        description: 'Target agents by name (with or without a leading @) or numeric id. Use "Orchestrator" or the orchestrator id (negative session id) to change the orchestrator\'s own tools.',
         required: false,
         items: { type: 'string' },
       },
@@ -396,9 +443,6 @@ function registerAgentToolsTool() {
         return runList({ sessionId, agents, tools });
       }
       if (action === 'assign' || action === 'remove') {
-        if (agents.length === 0) {
-          return { success: false, error: 'This session has no agents.' };
-        }
         const parsed = parseToolConfig(params.tool_config);
         if (parsed.error) return { success: false, error: parsed.error };
         return runChange({ action, sessionId, agents, tools, agentRefs, toolConfig: parsed.config });

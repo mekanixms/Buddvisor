@@ -11,6 +11,7 @@ const { resolveEmailAccount, incomingReady } = require('./emailConfig');
 const { buildInboundMessage, isOwnMessage, scrubSecrets, clampInt } = require('./plan');
 const { getCursor, setCursor } = require('./cursors');
 const { createImapClient, collectImapArrivals, collectPop3Arrivals } = require('./mailOps');
+const { orchestratorAgentId } = require('../../utils/orchestratorIdentity');
 
 const watchers = new Map();
 let started = false;
@@ -151,7 +152,9 @@ async function alreadyPosted(target, message) {
 }
 
 async function postChat(target, text, message) {
-  if (target.agentId != null) {
+  const orchId = orchestratorAgentId(target.sessionId);
+  const forOrchestrator = target.agentId == null || Number(target.agentId) === orchId;
+  if (!forOrchestrator) {
     const WorkSession = require('../../models/WorkSession');
     const agents = await WorkSession.getAgents(target.sessionId);
     if (!(agents || []).some((agent) => Number(agent.id) === Number(target.agentId))) {
@@ -167,8 +170,8 @@ async function postChat(target, text, message) {
     email_id: message && message.id ? message.id : null,
   };
   const options = { stream: false, metadataExtra };
-  if (target.agentId != null) options.directAgentIds = [target.agentId];
-  else options.orchestratorDirect = true;
+  if (forOrchestrator) options.orchestratorDirect = true;
+  else options.directAgentIds = [target.agentId];
   await ChatService.processMessage(target.sessionId, target.userId, text, options);
 }
 

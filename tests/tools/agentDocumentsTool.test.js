@@ -84,6 +84,13 @@ describe('resolveAgent', () => {
     expect(res.ambiguous).toEqual([]);
   });
 
+  it('resolves the orchestrator by id and by name', () => {
+    expect(resolveAgent('-1', agents, 1).agent).toMatchObject({ id: -1, name: 'Orchestrator', orchestrator: true });
+    expect(resolveAgent('@Orchestrator', agents, 1).agent.id).toBe(-1);
+    expect(resolveAgent('@Assistant', agents, 1).agent.id).toBe(-1);
+    expect(resolveAgent('-1', agents).agent).toBeNull();
+  });
+
   it('reports ambiguous partial names', () => {
     const res = resolveAgent('a', agents);
     expect(res.agent).toBeNull();
@@ -116,6 +123,16 @@ describe('manage_agent_documents handler', () => {
     const res = await handler({ action: 'list' }, { ...ctx, agentId: 10 });
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/orchestrator/);
+  });
+
+  it('adds a document to the session when the target is the orchestrator id', async () => {
+    const res = await handler({ action: 'assign', documents: ['notes.txt'], agents: ['-1'] }, ctx);
+
+    expect(res.success).toBe(true);
+    expect(res.total_changed).toBe(1);
+    expect(WorkSession.assignDocument).toHaveBeenCalledWith(1, 5);
+    expect(WorkSession.addDocumentAgentAssignment).not.toHaveBeenCalled();
+    expect(res.results[0]).toMatchObject({ agent_id: -1, agent_name: 'Orchestrator' });
   });
 
   it('assigns every match of a wildcard to the agent and adds them to the session', async () => {
@@ -160,7 +177,7 @@ describe('manage_agent_documents handler', () => {
 
     expect(res.success).toBe(false);
     expect(res.unmatched_agents).toEqual(['@Nobody']);
-    expect(res.available_agents).toEqual(['Tax Advisor (id 10)', 'Accountant (id 11)']);
+    expect(res.available_agents).toEqual(['Tax Advisor (id 10)', 'Accountant (id 11)', 'Orchestrator (id -1)']);
   });
 
   it('warns when the first per-agent assignment restricts the other agents', async () => {

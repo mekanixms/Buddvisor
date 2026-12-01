@@ -8,14 +8,14 @@
 const { toolRegistry } = require('./ToolRegistry');
 const SessionScheduledJob = require('../../models/SessionScheduledJob');
 const WorkSession = require('../../models/WorkSession');
-const { isOrchestratorContext } = require('../../utils/orchestratorIdentity');
-const { computeNextRunAt } = require('../scheduler/SchedulerService');
+const { isOrchestratorContext, orchestratorAgentId } = require('../../utils/orchestratorIdentity');
+const { computeNextRunAt, canonicalScheduleTargets } = require('../scheduler/SchedulerService');
 const logger = require('../../utils/logger');
 
 function registerSessionScheduleTool() {
   toolRegistry.register({
     name: 'session_schedule',
-    description: 'Add, edit, remove, or list scheduled jobs for this session. Jobs run on a cron expression or fixed interval. Two types: "prompt" (inject a message and run the chat pipeline for one or all agents) or "script" (run a command in the agent\'s workspace via workspace_exec; agents must have workspace_exec and local_working_folder). Use task_key to identify a logical job and avoid duplicates: only one job per session can have a given task_key; add with existing task_key returns an error.',
+    description: 'Add, edit, remove, or list scheduled jobs for this session. Jobs run on a cron expression or fixed interval. Two types: "prompt" (inject a message and run the chat pipeline for the listed targets) or "script" (run a command in the target workspace via workspace_exec; the target must have workspace_exec and local_working_folder). Use task_key to identify a logical job and avoid duplicates: only one job per session can have a given task_key; add with existing task_key returns an error. To run a job as the session orchestrator, put the orchestrator id (negative session id, also returned as orchestrator_id) in target_agent_ids. Omit target_agent_ids to run every session agent and not the orchestrator.',
     category: 'scheduling',
     parameters: {
       action: {
@@ -69,7 +69,7 @@ function registerSessionScheduleTool() {
       },
       target_agent_ids: {
         type: 'array',
-        description: 'Agent IDs to run the job for; omit or null for all agents in the session',
+        description: 'Ids to run the job for. Include the orchestrator id (negative session id; list returns it as orchestrator_id) to invoke the orchestrator. Omit, null, or [] for every session agent and not the orchestrator. Unknown ids are rejected.',
         required: false,
         items: { type: 'integer' },
       },
@@ -110,6 +110,12 @@ function registerSessionScheduleTool() {
 
       const sessionId = context.sessionId;
       const agentId = orchestrator ? null : context.agentId;
+      const orchestratorId = orchestratorAgentId(sessionId);
+
+      async function storedTargets(rawIds) {
+        const agents = await WorkSession.getAgents(sessionId);
+        return canonicalScheduleTargets(sessionId, agents || [], rawIds);
+      }
 
       if (!orchestrator) {
         const agents = await WorkSession.getAgents(sessionId);
@@ -126,6 +132,7 @@ function registerSessionScheduleTool() {
           const jobs = await SessionScheduledJob.findBySessionId(sessionId, !!enabled_only);
           return {
             success: true,
+            orchestrator_id: orchestratorId,
             jobs: jobs.map((j) => ({
               id: j.id,
               task_key: j.task_key,
@@ -166,7 +173,11 @@ function registerSessionScheduleTool() {
           if (prompt_text !== undefined) updates.prompt_text = prompt_text;
           if (script_path !== undefined) updates.script_path = script_path;
           if (script_args !== undefined) updates.script_args = script_args;
-          if (target_agent_ids !== undefined) updates.target_agent_ids = target_agent_ids;
+          if (target_agent_ids !== undefined) {
+            const parsed = await storedTargets(target_agent_ids);
+            if (parsed.error) return { success: false, error: parsed.error };
+            updates.target_agent_ids = parsed.ids;
+          }
           if (enabled !== undefined) updates.enabled = enabled;
           if (Object.keys(updates).length === 0) {
             return { success: true, job_id: toEdit.id, message: 'No fields to update' };
@@ -179,9 +190,11 @@ function registerSessionScheduleTool() {
           const updated = await SessionScheduledJob.findById(toEdit.id);
           return {
             success: true,
+            orchestrator_id: orchestratorId,
             job_id: updated.id,
             task_key: updated.task_key,
             next_run_at: updated.next_run_at,
+            target_agent_ids: updated.target_agent_ids,
             message: `Job ${updated.id} updated`,
           };
         }
@@ -210,6 +223,9 @@ function registerSessionScheduleTool() {
             }
           }
 
+          const parsedTargets = await storedTargets(target_agent_ids);
+          if (parsedTargets.error) return { success: false, error: parsedTargets.error };
+
           let nextRunAt;
           try {
             nextRunAt = computeNextRunAt(
@@ -230,15 +246,17 @@ function registerSessionScheduleTool() {
             prompt_text: task_type === 'prompt' ? (prompt_text || '').trim() : null,
             script_path: task_type === 'script' ? (script_path || '').trim() : null,
             script_args: task_type === 'script' && Array.isArray(script_args) ? script_args : null,
-            target_agent_ids: target_agent_ids && Array.isArray(target_agent_ids) ? target_agent_ids : null,
+            target_agent_ids: parsedTargets.ids,
             enabled: enabled !== false ? 1 : 0,
             next_run_at: nextRunAt,
           });
 
           return {
             success: true,
+            orchestrator_id: orchestratorId,
             job_id: job.id,
             task_key: job.task_key,
+            target_agent_ids: job.target_agent_ids,
             next_run_at: job.next_run_at,
             message: `Scheduled job ${job.id} created; next run at ${job.next_run_at}`,
           };

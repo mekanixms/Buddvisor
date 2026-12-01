@@ -17,6 +17,7 @@ const { copySamplingParams, pickSamplingParams } = require('../../providers/samp
 const logger = require('../../utils/logger');
 const { expandPromptMacros } = require('../../utils/promptMacros');
 const { usageFromResponse, tokenRow } = require('./tokenUsage');
+const { orchestratorAgentId } = require('../../utils/orchestratorIdentity');
 const { compactionOptions, compactMessagesIfNeeded } = require('./contextCompaction');
 
 const SUMMARY_MAX_MESSAGE_CHARS = 8000;
@@ -347,18 +348,25 @@ class ChatService {
         };
       }
 
-      // Direct agent targeting (e.g. scheduled prompts): skip orchestrator routing
+      // Direct agent targeting (e.g. scheduled prompts): skip orchestrator routing.
+      // The orchestrator's own id runs the orchestrator pipeline instead of a specialist.
       const useDirectAgents = Array.isArray(directAgentIds) && directAgentIds.length > 0;
       let targetAgents = agents;
+      let directOrchestratorOnly = false;
       if (useDirectAgents) {
-        const idSet = new Set(directAgentIds);
-        targetAgents = agents.filter((a) => idSet.has(a.id));
-        if (targetAgents.length === 0) {
+        const orchId = orchestratorAgentId(sessionId);
+        const requested = directAgentIds.map((id) => Number(id));
+        const wantsOrchestrator = orchId != null && requested.includes(orchId);
+        const idSet = new Set(requested.filter((id) => id !== orchId));
+        targetAgents = agents.filter((a) => idSet.has(Number(a.id)));
+        if (targetAgents.length === 0 && wantsOrchestrator) {
+          directOrchestratorOnly = true;
+        } else if (targetAgents.length === 0) {
           targetAgents = agents;
         }
       }
 
-      if (useDirectAgents && targetAgents.length > 0) {
+      if (useDirectAgents && !directOrchestratorOnly && targetAgents.length > 0) {
         const reasoning = 'Scheduled';
         const opts = { stream: false, onChunk: null, processedMediaCacheByAgentId };
         let orchestratorResult;

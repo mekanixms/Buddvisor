@@ -10,7 +10,7 @@ const logger = require('../../utils/logger');
 const { dbAll } = require('../../../config/database');
 const WorkSession = require('../../models/WorkSession');
 const { getWorkspacePath, resolveWorkspacePath } = require('./localWorkingFolderTool');
-const { isOrchestratorContext, workspaceAgentId } = require('../../utils/orchestratorIdentity');
+const { isOrchestratorContext, workspaceAgentId, orchestratorAgentId } = require('../../utils/orchestratorIdentity');
 const { terminalManager, TerminalManager } = require('./terminal/TerminalManager');
 const { TerminalLog, formatTerminalTranscript } = require('./terminal/TerminalLog');
 const { isInside } = require('./terminal/sandbox');
@@ -328,7 +328,9 @@ async function getTerminalTranscript(sessionId, owner, name) {
   const listing = await listTerminalSessionsForSession(sessionId);
   if (!listing.enabled) return { enabled: false, output: '' };
 
-  const ownerKey = owner === 'orchestrator' ? 'orchestrator' : Number(owner);
+  const ownerKey = owner === 'orchestrator' || Number(owner) === orchestratorAgentId(sessionId)
+    ? 'orchestrator'
+    : Number(owner);
   const row = listing.sessions.find((item) => item.session === safeName && String(item.owner) === String(ownerKey));
   if (!row) return null;
 

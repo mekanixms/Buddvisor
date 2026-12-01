@@ -330,7 +330,7 @@ router.get('/:id/terminals', [
  */
 router.get('/:id/terminals/output', [
   param('id').isInt().withMessage('Invalid session ID'),
-  query('owner').matches(/^(orchestrator|\d+)$/).withMessage('owner must be an agent id or orchestrator'),
+  query('owner').matches(/^(orchestrator|-?\d+)$/).withMessage('owner must be an agent id or orchestrator'),
   query('name').matches(/^[A-Za-z0-9_-]{1,32}$/).withMessage('Invalid terminal name'),
   validate
 ], async (req, res, next) => {

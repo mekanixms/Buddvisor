@@ -9,6 +9,7 @@ const WorkSession = require('../../models/WorkSession');
 const Message = require('../../models/Message');
 const { ChatService } = require('../chat/ChatService');
 const { toolExecutor } = require('../tools/ToolExecutor');
+const { orchestratorAgentId, orchestratorToolContext } = require('../../utils/orchestratorIdentity');
 const logger = require('../../utils/logger');
 
 /**
@@ -64,6 +65,110 @@ function nextRunWhenEnabling(job, now = new Date()) {
     next = computeNextRunAt({ ...job, last_run_at: nowIso, created_at: nowIso }, nowIso);
   }
   return next;
+}
+
+/**
+ * Who a scheduled job runs for.
+ * An omitted or empty target list means every session agent, and not the orchestrator.
+ * The orchestrator runs only when its id (the negative session id) is listed.
+ * @param {number} sessionId
+ * @param {Array<{id: number, name?: string}>} agents
+ * @param {Array|null|undefined} targetAgentIds
+ * @returns {{ includeOrchestrator: boolean, agents: object[], unknownIds: Array, explicit: boolean, orchestratorId: number|null }}
+ */
+function resolveScheduleTargets(sessionId, agents, targetAgentIds) {
+  const orchId = orchestratorAgentId(sessionId);
+  const explicit = Array.isArray(targetAgentIds) && targetAgentIds.length > 0;
+  if (!explicit) {
+    return {
+      includeOrchestrator: false,
+      agents: agents || [],
+      unknownIds: [],
+      explicit: false,
+      orchestratorId: orchId,
+    };
+  }
+
+  const agentById = new Map((agents || []).map((agent) => [Number(agent.id), agent]));
+  const matched = [];
+  const unknownIds = [];
+  const seenAgents = new Set();
+  let includeOrchestrator = false;
+
+  for (const raw of targetAgentIds) {
+    const id = typeof raw === 'number' ? raw : Number(String(raw).trim());
+    if (!Number.isInteger(id)) {
+      if (!unknownIds.includes(raw)) unknownIds.push(raw);
+      continue;
+    }
+    if (orchId != null && id === orchId) {
+      includeOrchestrator = true;
+      continue;
+    }
+    if (seenAgents.has(id)) continue;
+    const agent = agentById.get(id);
+    if (agent) {
+      seenAgents.add(id);
+      matched.push(agent);
+    } else if (!unknownIds.includes(id)) {
+      unknownIds.push(id);
+    }
+  }
+
+  return {
+    includeOrchestrator,
+    agents: matched,
+    unknownIds,
+    explicit: true,
+    orchestratorId: orchId,
+  };
+}
+
+/**
+ * @param {number} sessionId
+ * @param {Array<{id: number, name?: string}>} agents
+ * @param {Array} unknownIds
+ * @returns {string}
+ */
+function formatScheduleTargetError(sessionId, agents, unknownIds) {
+  const orchId = orchestratorAgentId(sessionId);
+  const valid = (agents || []).map((agent) => `${agent.id} (${agent.name})`);
+  if (orchId != null) valid.push(`${orchId} (Orchestrator)`);
+  const unknown = unknownIds.map(String).join(', ');
+  const known = valid.length ? valid.join(', ') : 'none';
+  return `Unknown agent id(s): ${unknown}. Valid ids: ${known}.`;
+}
+
+/**
+ * Ids to store for a target list. Empty means every session agent.
+ * Rejects ids that are neither a session agent nor the orchestrator.
+ * @returns {{ ids: number[]|null, error?: string }}
+ */
+function canonicalScheduleTargets(sessionId, agents, targetAgentIds) {
+  if (targetAgentIds == null) return { ids: null };
+  if (!Array.isArray(targetAgentIds)) {
+    return { ids: null, error: 'target_agent_ids must be an array of agent ids' };
+  }
+  if (targetAgentIds.length === 0) return { ids: null };
+  const resolved = resolveScheduleTargets(sessionId, agents, targetAgentIds);
+  if (resolved.unknownIds.length > 0) {
+    return {
+      ids: null,
+      error: formatScheduleTargetError(sessionId, agents, resolved.unknownIds),
+    };
+  }
+  const agentIds = new Set(resolved.agents.map((agent) => Number(agent.id)));
+  const ids = [];
+  const seen = new Set();
+  for (const raw of targetAgentIds) {
+    const id = Number(raw);
+    if (seen.has(id)) continue;
+    if (id === resolved.orchestratorId || agentIds.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return { ids };
 }
 
 /**
@@ -157,48 +262,82 @@ class SchedulerService {
       return;
     }
 
-    const agents = await WorkSession.getAgents(job.session_id);
-    if (!agents || agents.length === 0) {
+    const agents = (await WorkSession.getAgents(job.session_id)) || [];
+    const userId = session.user_id;
+    const sessionId = job.session_id;
+    const targetAgentIds = Array.isArray(job.target_agent_ids) ? job.target_agent_ids : null;
+    const targets = resolveScheduleTargets(sessionId, agents, targetAgentIds);
+
+    if (!targets.includeOrchestrator && targets.agents.length === 0) {
+      if (targets.unknownIds.length > 0) {
+        const errMsg = formatScheduleTargetError(sessionId, agents, targets.unknownIds);
+        logger.warn(`SchedulerService job ${job.id}: ${errMsg}`);
+        await SessionScheduledJob.update(job.id, {
+          last_run_at: nowIso,
+          last_run_result: { error: errMsg },
+          next_run_at: computeNextRunAt({ ...job, last_run_at: nowIso }, nowIso),
+        });
+        return;
+      }
       logger.warn(`SchedulerService: no agents in session ${job.session_id}, skipping job ${job.id}`);
       await SessionScheduledJob.update(job.id, { next_run_at: computeNextRunAt(job, nowIso) });
       return;
     }
 
-    const userId = session.user_id;
-    const sessionId = job.session_id;
-    let targetAgentIds = job.target_agent_ids;
-    if (targetAgentIds != null && !Array.isArray(targetAgentIds)) {
-      targetAgentIds = null;
-    }
-    const targetAgents = targetAgentIds && targetAgentIds.length > 0
-      ? agents.filter((a) => targetAgentIds.includes(a.id))
-      : agents;
-
     if (job.task_type === 'prompt') {
       const promptText = job.prompt_text || '[Scheduled prompt]';
-      await ChatService.processMessage(sessionId, userId, promptText, {
-        stream: false,
-        directAgentIds: targetAgents.map((a) => a.id),
-        metadataExtra: { channel: 'scheduled', scheduled_job_id: job.id },
-      });
+      const metadataExtra = { channel: 'scheduled', scheduled_job_id: job.id };
+      if (targets.agents.length > 0) {
+        await ChatService.processMessage(sessionId, userId, promptText, {
+          stream: false,
+          directAgentIds: targets.agents.map((agent) => agent.id),
+          metadataExtra,
+        });
+      }
+      if (targets.includeOrchestrator) {
+        await ChatService.processMessage(sessionId, userId, promptText, {
+          stream: false,
+          metadataExtra,
+        });
+      }
       await SessionScheduledJob.update(job.id, {
         last_run_at: nowIso,
-        last_run_result: { ok: true, type: 'prompt' },
+        last_run_result: {
+          ok: true,
+          type: 'prompt',
+          orchestrator: targets.includeOrchestrator,
+          agent_ids: targets.agents.map((agent) => agent.id),
+          ...(targets.unknownIds.length ? { unknown_ids: targets.unknownIds } : {}),
+        },
         next_run_at: computeNextRunAt({ ...job, last_run_at: nowIso }, nowIso),
       });
       return;
     }
 
     if (job.task_type === 'script') {
-      const agentsWithWorkspace = [];
-      for (const agent of targetAgents) {
+      const runners = [];
+      for (const agent of targets.agents) {
         const names = await WorkSession.getToolNamesBySessionAndAgent(sessionId, agent.id);
         if (names && names.includes('workspace_exec') && names.includes('local_working_folder')) {
-          agentsWithWorkspace.push(agent);
+          runners.push({
+            id: agent.id,
+            name: agent.name,
+            context: { userId, sessionId, agentId: agent.id },
+          });
         }
       }
-      if (agentsWithWorkspace.length === 0) {
-        const errMsg = `No target agent has workspace_exec and local_working_folder; cannot run script job ${job.id}`;
+      if (targets.includeOrchestrator) {
+        const names = await WorkSession.getOrchestratorToolNames(sessionId);
+        if (names && names.includes('workspace_exec') && names.includes('local_working_folder')) {
+          runners.push({
+            id: null,
+            name: 'Orchestrator',
+            context: orchestratorToolContext(session),
+          });
+        }
+      }
+      if (runners.length === 0) {
+        const errMsg = `No target has workspace_exec and local_working_folder; cannot run script job ${job.id}`;
         logger.warn(`SchedulerService: ${errMsg}`);
         await SessionScheduledJob.update(job.id, {
           last_run_at: nowIso,
@@ -211,33 +350,33 @@ class SchedulerService {
       const command = buildScriptCommand(job.script_path, job.script_args);
       const outputs = [];
 
-      for (const agent of agentsWithWorkspace) {
+      for (const runner of runners) {
         try {
           const result = await toolExecutor.execute(
             'workspace_exec',
             { command, timeout_ms: 60000, capture_output: true },
-            { userId, sessionId, agentId: agent.id }
+            runner.context
           );
           const out = result.result || {};
-          const line = `**${agent.name}**: exit ${out.exit_code ?? '?'}\n${out.stdout ? `stdout: ${out.stdout}\n` : ''}${out.stderr ? `stderr: ${out.stderr}` : ''}`;
+          const line = `**${runner.name}**: exit ${out.exit_code ?? '?'}\n${out.stdout ? `stdout: ${out.stdout}\n` : ''}${out.stderr ? `stderr: ${out.stderr}` : ''}`;
           outputs.push(line);
           await Message.create({
             session_id: sessionId,
             role: 'assistant',
-            content: `Scheduled script (${agent.name}):\n${(out.stdout || '').trim() || '(no output)'}${out.stderr ? `\nstderr: ${out.stderr}` : ''}`,
-            agent_id: agent.id,
-            agent_name: agent.name,
+            content: `Scheduled script (${runner.name}):\n${(out.stdout || '').trim() || '(no output)'}${out.stderr ? `\nstderr: ${out.stderr}` : ''}`,
+            agent_id: runner.id,
+            agent_name: runner.name,
             metadata: { scheduled_job_id: job.id, exit_code: out.exit_code },
           });
         } catch (err) {
-          const errLine = `**${agent.name}**: error - ${err.message || String(err)}`;
+          const errLine = `**${runner.name}**: error - ${err.message || String(err)}`;
           outputs.push(errLine);
           await Message.create({
             session_id: sessionId,
             role: 'assistant',
-            content: `Scheduled script failed (${agent.name}): ${err.message || String(err)}`,
-            agent_id: agent.id,
-            agent_name: agent.name,
+            content: `Scheduled script failed (${runner.name}): ${err.message || String(err)}`,
+            agent_id: runner.id,
+            agent_name: runner.name,
             metadata: { scheduled_job_id: job.id, error: true },
           });
         }
@@ -260,4 +399,7 @@ module.exports = {
   computeNextRunAt,
   nextRunWhenEnabling,
   buildScriptCommand,
+  resolveScheduleTargets,
+  formatScheduleTargetError,
+  canonicalScheduleTargets,
 };

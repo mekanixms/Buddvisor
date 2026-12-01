@@ -6,6 +6,7 @@
 
 const { toolRegistry } = require('./ToolRegistry');
 const logger = require('../../utils/logger');
+const { isOrchestratorContext, orchestratorAgentId } = require('../../utils/orchestratorIdentity');
 
 // In-memory storage: Map<sessionAgentKey, Map<key, {value, expiresAt, size}>>
 // sessionAgentKey = `${sessionId}:${agentId}`
@@ -164,7 +165,13 @@ function registerStatePersistTool() {
     handler: async (params, context) => {
       const { operation, key, value, ttl_ms } = params;
 
-      if (!context.sessionId || context.agentId == null) {
+      if (!context.sessionId) {
+        throw new Error('sessionId and agentId are required in context');
+      }
+      if (isOrchestratorContext(context)) {
+        context.agentId = orchestratorAgentId(context.sessionId);
+      }
+      if (context.agentId == null) {
         throw new Error('sessionId and agentId are required in context');
       }
 

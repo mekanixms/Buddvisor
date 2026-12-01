@@ -4,6 +4,7 @@ const { toolRegistry } = require('../tools/ToolRegistry');
 const logger = require('../../utils/logger');
 const promptsLogger = logger.promptsLogger;
 const { expandPromptMacros } = require('../../utils/promptMacros');
+const { orchestratorIdentitySentence } = require('../../utils/orchestratorIdentity');
 
 class ContextManager {
   /**
@@ -76,6 +77,8 @@ class ContextManager {
    */
   static buildSystemPrompt(session) {
     let prompt = `You are a project manager and user's assistant. The users or agents (if any in your team) will refer / address you as @Orchestrator or @Assistant, to ask you  to do something and you will respond directly to them.`
+    const identity = orchestratorIdentitySentence(session.id);
+    if (identity) prompt += `\n${identity}`;
      prompt += `\nYou are helping with: ${session.name}\n`;
     
     if (session.description) {

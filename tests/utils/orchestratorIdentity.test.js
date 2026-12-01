@@ -4,6 +4,8 @@ const {
   isOrchestratorContext,
   workspaceAgentId,
   orchestratorToolContext,
+  orchestratorIdentitySentence,
+  orchestratorTargetSentence,
 } = require('../../src/utils/orchestratorIdentity');
 const { getWorkspacePath } = require('../../src/services/tools/localWorkingFolderTool');
 
@@ -40,5 +42,11 @@ describe('orchestrator identity', () => {
       agentId: -12,
       isOrchestrator: true,
     });
+  });
+
+  test('states the id for the orchestrator and for specialists', () => {
+    expect(orchestratorIdentitySentence(12)).toContain('Your id is -12');
+    expect(orchestratorTargetSentence(12)).toContain("orchestrator's id is -12");
+    expect(orchestratorIdentitySentence(0)).toBe('');
   });
 });

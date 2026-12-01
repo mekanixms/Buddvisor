@@ -413,7 +413,7 @@ function registerSessionPoolTool() {
       },
       owner_agent_id: {
         type: 'number',
-        description: 'Namespace owner agent id (required for get_from operation).',
+        description: 'Namespace owner agent id (required for get_from). The session orchestrator\'s id is the negative of the session id; list_pool includes it when the orchestrator has session_pool.',
         required: false,
       },
       since_version: {
