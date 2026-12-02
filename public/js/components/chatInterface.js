@@ -2337,6 +2337,132 @@ class ChatInterface {
     if (log) log.scrollTop = log.scrollHeight;
   }
 
+  /**
+   * Download the Agents working log as a standalone HTML file.
+   * Styling is inlined so the file stays readable outside the app.
+   */
+  saveRunActivityHtml() {
+    if (this.activityPaint) {
+      cancelAnimationFrame(this.activityPaint);
+      this.activityPaint = null;
+      this.paintActivity();
+    }
+
+    const log = document.getElementById('run-activity-log');
+    if (!log) {
+      showToast('Activity log not found', 'danger');
+      return;
+    }
+    if (!log.children.length) {
+      showToast('Nothing to save yet', 'warning');
+      return;
+    }
+
+    try {
+      const sessionName = this.currentSession?.name || 'Session';
+      const stateEl = document.getElementById('run-activity-state');
+      const state = (stateEl?.textContent || '').trim() || 'Done';
+      const safeName = sessionName.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'session';
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+      const fileName = `${safeName}_agents_working_${stamp}.html`;
+
+      const clone = log.cloneNode(true);
+      clone.removeAttribute('id');
+      clone.removeAttribute('aria-live');
+      clone.querySelectorAll('script, button').forEach((el) => el.remove());
+
+      const exportDate = typeof formatAppDateTime === 'function'
+        ? formatAppDateTime(now, {
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+        : now.toLocaleString();
+
+      const css = `
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background: #e9ecef; color: #212529; }
+.export-wrap { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+.export-header { margin-bottom: 16px; }
+.export-title { font-size: 1.35rem; font-weight: 700; margin: 0; }
+.export-meta { color: #495057; font-size: 0.9rem; margin-top: 6px; }
+.export-state { display: inline-block; margin-left: 0.4rem; padding: 0.1rem 0.45rem; border-radius: 0.375rem; font-size: 0.75rem; font-weight: 700; vertical-align: 1px; }
+.export-state.live { background: #cff4fc; color: #055160; }
+.export-state.done { background: #e9ecef; color: #343a40; }
+.export-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; margin-top: 10px; font-size: 0.78rem; color: #495057; }
+.export-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.export-legend i { width: 0.7rem; height: 0.7rem; border-radius: 2px; display: inline-block; }
+.legend-reasoning { background: #e0a800; }
+.legend-output { background: #0d6efd; }
+.legend-tool-start { background: #0aa2c0; }
+.legend-tool-done { background: #198754; }
+.legend-failed { background: #dc3545; }
+.legend-status { background: #adb5bd; }
+.run-activity-log { background: #f4f6f8; border: 1px solid #dee2e6; border-radius: 0.5rem; padding: 0.9rem 1rem 1rem; }
+.run-activity-row { margin-bottom: 0.85rem; border-left: 3px solid #ced4da; padding-left: 0.7rem; }
+.run-activity-row:last-child { margin-bottom: 0; }
+.run-activity-row.reasoning { border-left-color: #e0a800; }
+.run-activity-row.output { border-left-color: #0d6efd; }
+.run-activity-row.tool-start { border-left-color: #0aa2c0; }
+.run-activity-row.tool-done { border-left-color: #198754; }
+.run-activity-row.tool-done.failed { border-left-color: #dc3545; }
+.run-activity-row.status { border-left-color: #adb5bd; }
+.run-activity-meta { font-size: 0.8rem; font-weight: 600; color: #495057; margin-bottom: 0.25rem; }
+.run-activity-text { white-space: pre-wrap; word-break: break-word; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; line-height: 1.5; background: #fff; border: 1px solid #e9ecef; border-radius: 0.375rem; padding: 0.55rem 0.7rem; }
+.run-activity-row.reasoning .run-activity-text { background: #fff8e6; border-color: #ffe08a; }
+.run-activity-row.output .run-activity-text { border-color: #cfe2ff; }
+.run-activity-row.tool-start .run-activity-text { background: #f3fbfe; border-color: #b6effb; }
+.run-activity-row.status .run-activity-text, .run-activity-row.tool-done .run-activity-text { background: transparent; border: none; padding: 0; font-family: inherit; font-size: 0.9rem; color: #343a40; }
+.run-activity-row.tool-done.failed .run-activity-text { color: #b02a37; font-weight: 600; }
+      `.trim();
+
+      const stateClass = state === 'Live' ? 'live' : 'done';
+      const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${this.escapeHtmlText(sessionName)} — Agents working</title>
+  <style>${css}</style>
+</head>
+<body>
+  <div class="export-wrap">
+    <header class="export-header">
+      <h1 class="export-title">Agents working</h1>
+      <div class="export-meta">${this.escapeHtmlText(sessionName)} · Exported ${this.escapeHtmlText(exportDate)} <span class="export-state ${stateClass}">${this.escapeHtmlText(state)}</span></div>
+      <div class="export-legend">
+        <span><i class="legend-reasoning"></i>Thinking</span>
+        <span><i class="legend-output"></i>Reply</span>
+        <span><i class="legend-tool-start"></i>Tool started</span>
+        <span><i class="legend-tool-done"></i>Tool finished</span>
+        <span><i class="legend-failed"></i>Failed</span>
+        <span><i class="legend-status"></i>Status</span>
+      </div>
+    </header>
+    ${clone.outerHTML}
+  </div>
+</body>
+</html>`;
+
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast('Activity log saved as HTML', 'success');
+    } catch (error) {
+      console.error('Error saving activity log:', error);
+      showToast('Failed to save activity log: ' + (error.message || 'Unknown error'), 'danger');
+    }
+  }
+
   setActivityState(label) {
     const el = document.getElementById('run-activity-state');
     if (!el) return;

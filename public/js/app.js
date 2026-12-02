@@ -950,6 +950,10 @@ document.addEventListener('click', (e) => {
       e.preventDefault();
       chatInterface.exportAsHTML();
       break;
+    case 'save-run-activity':
+      e.preventDefault();
+      chatInterface.saveRunActivityHtml();
+      break;
     case 'show-bookmarks':
       e.preventDefault();
       chatInterface.showBookmarksModal();
