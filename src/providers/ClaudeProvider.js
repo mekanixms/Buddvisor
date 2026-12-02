@@ -239,8 +239,13 @@ class ClaudeProvider extends BaseLLMProvider {
    * Parse Claude's response to standardized format
    */
   parseResponse(response) {
-    const textBlocks = response.content.filter(block => block.type === 'text');
-    const toolUseBlocks = response.content.filter(block => block.type === 'tool_use');
+    const blocks = Array.isArray(response.content) ? response.content : [];
+    const textBlocks = blocks.filter(block => block.type === 'text');
+    const toolUseBlocks = blocks.filter(block => block.type === 'tool_use');
+    const thinking = blocks
+      .filter(block => block.type === 'thinking' && block.thinking)
+      .map(block => block.thinking)
+      .join('');
 
     const content = textBlocks.map(block => block.text).join('\n');
 
@@ -251,13 +256,15 @@ class ClaudeProvider extends BaseLLMProvider {
       input: block.input,
     }));
 
-    return {
+    const parsed = {
       content,
       tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
       stop_reason: response.stop_reason || 'unknown',
       usage: ClaudeProvider.normalizeUsage(response.usage),
       model: response.model,
     };
+    if (thinking) parsed.reasoning_content = thinking;
+    return parsed;
   }
 
   /**
@@ -357,6 +364,7 @@ class ClaudeProvider extends BaseLLMProvider {
       logger.debug(`Claude stream request: model=${requestParams.model}, tools=${options.tools?.length || 0}, usePromptCache=${!!options.usePromptCache}`);
 
       let fullContent = '';
+      let reasoningContent = '';
       let startUsage = null;
       let outputTokens = 0;
       let finishReason = 'unknown';
@@ -381,6 +389,10 @@ class ClaudeProvider extends BaseLLMProvider {
             if (onChunk) {
               onChunk({ type: 'text', content: text });
             }
+          } else if (event.delta?.type === 'thinking_delta') {
+            const thought = event.delta.thinking || '';
+            reasoningContent += thought;
+            if (thought && onChunk) onChunk({ type: 'reasoning', content: thought });
           } else if (event.delta?.type === 'input_json_delta' && currentToolUse) {
             currentToolUse.input += event.delta.partial_json || '';
           }
@@ -408,6 +420,7 @@ class ClaudeProvider extends BaseLLMProvider {
         stop_reason: finishReason,
         usage: ClaudeProvider.normalizeUsage(startUsage, outputTokens),
       };
+      if (reasoningContent) result.reasoning_content = reasoningContent;
 
       if (onChunk) {
         onChunk({ type: 'done', result });

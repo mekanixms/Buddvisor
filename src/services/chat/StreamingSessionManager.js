@@ -25,6 +25,7 @@ class StreamingSessionManager {
       userMessage,
       content: '',
       chunks: [],
+      activities: [],
       agentName: null,
       status: 'streaming', // 'streaming', 'done', 'error'
       startedAt: Date.now(),
@@ -58,6 +59,74 @@ class StreamingSessionManager {
       } catch (e) {
         // Remove dead subscribers
         session.subscribers.delete(res);
+      }
+    }
+  }
+
+  /**
+   * Keep a progress event (reasoning, tool, status) for the live activity view
+   * and for clients that reconnect. Returns the sanitized event, or null.
+   * @param {number} sessionId
+   * @param {object} event
+   * @returns {object|null}
+   */
+  recordActivity(sessionId, event) {
+    const session = this.activeSessions.get(sessionId);
+    const safe = StreamingSessionManager.normalizeActivityEvent(event);
+    if (!session || !safe) return null;
+
+    session.activities.push(safe);
+    if (session.activities.length > 500) {
+      session.activities.splice(0, session.activities.length - 500);
+    }
+    session.updatedAt = Date.now();
+
+    const payload = `data: ${JSON.stringify({ type: 'activity', ...safe })}\n\n`;
+    for (const res of session.subscribers) {
+      try {
+        res.write(payload);
+      } catch (e) {
+        session.subscribers.delete(res);
+      }
+    }
+    return safe;
+  }
+
+  /**
+   * @param {object} event
+   * @returns {object|null}
+   */
+  static normalizeActivityEvent(event) {
+    if (!event || typeof event !== 'object') return null;
+    const kind = event.kind === 'reasoning' || event.kind === 'tool' || event.kind === 'status'
+      ? event.kind
+      : null;
+    if (!kind) return null;
+    const text = typeof event.text === 'string' ? event.text.slice(0, 100000) : '';
+    const agent = typeof event.agent === 'string' ? event.agent.slice(0, 120) : '';
+    const name = typeof event.name === 'string' ? event.name.slice(0, 80) : '';
+    const phase = event.phase === 'start' || event.phase === 'done' ? event.phase : '';
+    if (kind === 'reasoning' && !text) return null;
+    if (kind === 'status' && !text) return null;
+    if (kind === 'tool' && !name) return null;
+    const safe = { kind, agent, text };
+    if (name) safe.name = name;
+    if (phase) safe.phase = phase;
+    if (event.ok === true || event.ok === false) safe.ok = event.ok;
+    return safe;
+  }
+
+  /**
+   * @param {object} session
+   * @param {object} res
+   */
+  replayActivities(session, res) {
+    if (!session || !Array.isArray(session.activities)) return;
+    for (const event of session.activities) {
+      try {
+        res.write(`data: ${JSON.stringify({ type: 'activity', ...event })}\n\n`);
+      } catch (e) {
+        return;
       }
     }
   }
@@ -170,6 +239,7 @@ class StreamingSessionManager {
     // If already done, send final state
     if (session.status === 'done') {
       res.write(`data: ${JSON.stringify({ type: 'reconnected', content: session.content })}\n\n`);
+      this.replayActivities(session, res);
       res.write(`data: ${JSON.stringify({
         type: 'done',
         agentName: session.agentName,
@@ -182,6 +252,7 @@ class StreamingSessionManager {
     
     // If error, send error
     if (session.status === 'error') {
+      this.replayActivities(session, res);
       res.write(`data: ${JSON.stringify({ type: 'error', message: session.error })}\n\n`);
       res.end();
       return true;
@@ -191,7 +262,8 @@ class StreamingSessionManager {
     if (session.content) {
       res.write(`data: ${JSON.stringify({ type: 'reconnected', content: session.content })}\n\n`);
     }
-    
+    this.replayActivities(session, res);
+
     // Subscribe to future updates
     session.subscribers.add(res);
     

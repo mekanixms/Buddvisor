@@ -364,4 +364,70 @@ describe('executeWithTools tool loop', () => {
     );
     expect(result.content).toMatch(/too many tool calls/);
   });
+
+  test('streams reasoning and reports a tool before it finishes', async () => {
+    let releaseTool;
+    const toolGate = new Promise((resolve) => { releaseTool = resolve; });
+    const events = [];
+    let calls = 0;
+    const provider = {
+      async streamChat(messages, onChunk) {
+        calls++;
+        if (calls === 1) {
+          onChunk({ type: 'reasoning', content: 'plan ' });
+          onChunk({ type: 'reasoning', content: 'the edit' });
+          onChunk({ type: 'text', content: 'partial answer' });
+          return {
+            content: '',
+            reasoning_content: 'plan the edit',
+            tool_calls: [{ id: 'c1', name: 'terminal', input: { command: 'pwd' } }],
+            stop_reason: 'tool_use',
+            usage: { input_tokens: 10, output_tokens: 4 },
+          };
+        }
+        onChunk({ type: 'reasoning', content: 'ready' });
+        return {
+          content: 'done',
+          reasoning_content: 'ready',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 3, output_tokens: 2 },
+        };
+      },
+    };
+    const { toolExecutor } = require('../../src/services/tools/ToolExecutor');
+    const original = toolExecutor.execute;
+    toolExecutor.execute = async () => {
+      await toolGate;
+      return { success: true, result: { ok: true } };
+    };
+    try {
+      const pending = OrchestratorAgent.executeWithTools(
+        provider,
+        baseRequest(),
+        [{ name: 'terminal', description: 'd', input_schema: { type: 'object', properties: {} } }],
+        {},
+        {
+          stream: true,
+          onChunk: () => {},
+          onActivity: (event) => events.push(event),
+          allowedToolNames: ['terminal'],
+          compactLabel: 'Tax Agent',
+        },
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      const started = events.find((event) => event.kind === 'tool' && event.phase === 'start');
+      expect(started).toBeTruthy();
+      expect(started.name).toBe('terminal');
+      expect(events.some((event) => event.kind === 'reasoning' && event.text === 'plan the edit' && event.agent === 'Tax Agent')).toBe(false);
+      const reasoning = events.filter((event) => event.kind === 'reasoning').map((event) => event.text).join('');
+      expect(reasoning).toBe('plan the edit');
+      expect(events.some((event) => event.kind === 'tool' && event.phase === 'done')).toBe(false);
+      releaseTool();
+      const result = await pending;
+      expect(result.content).toBe('done');
+      expect(events.some((event) => event.kind === 'tool' && event.phase === 'done' && event.ok === true)).toBe(true);
+    } finally {
+      toolExecutor.execute = original;
+    }
+  });
 });

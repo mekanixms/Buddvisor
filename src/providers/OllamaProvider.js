@@ -435,7 +435,7 @@ class OllamaProvider extends BaseLLMProvider {
       stopReason = 'tool_calls';
     }
 
-    return {
+    const parsed = {
       content,
       tool_calls: toolCalls,
       stop_reason: stopReason,
@@ -446,6 +446,10 @@ class OllamaProvider extends BaseLLMProvider {
       },
       model: response.model,
     };
+    if (typeof message.thinking === 'string' && message.thinking) {
+      parsed.reasoning_content = message.thinking;
+    }
+    return parsed;
   }
 
   /**
@@ -546,11 +550,23 @@ class OllamaProvider extends BaseLLMProvider {
       const stream = await this.client.chat({ ...requestBody, stream: true });
 
       let fullContent = '';
+      let reasoningContent = '';
       let inputTokens = 0;
       let outputTokens = 0;
       const toolCallsById = new Map();
 
       for await (const part of stream) {
+        if (typeof part.message?.thinking === 'string' && part.message.thinking) {
+          const next = part.message.thinking;
+          let delta = next;
+          if (next.startsWith(reasoningContent)) {
+            delta = next.slice(reasoningContent.length);
+            reasoningContent = next;
+          } else {
+            reasoningContent += next;
+          }
+          if (delta && onChunk) onChunk({ type: 'reasoning', content: delta });
+        }
         if (part.message?.content != null) {
           const text = BaseLLMProvider.extractTextFromContent(part.message.content);
           fullContent += text;
@@ -592,6 +608,7 @@ class OllamaProvider extends BaseLLMProvider {
           total_tokens: inputTokens + outputTokens,
         },
       };
+      if (reasoningContent) result.reasoning_content = reasoningContent;
 
       if (onChunk) {
         onChunk({ type: 'done', result });

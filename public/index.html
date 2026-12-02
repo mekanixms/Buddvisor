@@ -270,8 +270,11 @@
                                         <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-secondary d-none"
                                               id="chat-upload-badge">0</span>
                                     </button>
-                                    <button class="btn btn-primary" id="send-btn" type="button">
+                                    <button class="btn btn-primary" id="send-btn" type="button" title="Send">
                                         <i class="bi bi-send"></i>
+                                    </button>
+                                    <button class="btn btn-info d-none" id="run-activity-btn" type="button" title="Watch the agents working">
+                                        <i class="bi bi-activity"></i>
                                     </button>
                                     <button class="btn btn-danger d-none" id="stop-stream-btn" type="button" title="Stop generating">
                                         <i class="bi bi-stop-circle"></i>
@@ -561,6 +564,27 @@
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="runActivityModal" tabindex="-1" aria-labelledby="runActivityModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="runActivityModalLabel">
+                        <i class="bi bi-activity me-1"></i>Agents working
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body p-0">
+                    <div id="run-activity-log" class="run-activity-log" aria-live="polite"></div>
+                </div>
+                <div class="modal-footer">
+                    <small class="text-muted me-auto" id="run-activity-footnote">Closing this window does not stop the agents. Use the stop button for that.</small>
+                    <span class="badge bg-info text-dark" id="run-activity-state">Live</span>
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
         </div>

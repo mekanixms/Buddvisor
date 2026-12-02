@@ -1,6 +1,14 @@
 const OpenAI = require('openai');
 const BaseLLMProvider = require('./BaseLLMProvider');
 const logger = require('../utils/logger');
+const {
+  attachReasoningContent,
+  readOpenAIChatResponse,
+  createReasoningState,
+  takeReasoningDelta,
+  observeReasoningUsage,
+  applyStreamReasoning,
+} = require('./reasoning');
 
 /**
  * Qwen (Alibaba DashScope) provider implementation (OpenAI-compatible)
@@ -42,7 +50,7 @@ class QwenProvider extends BaseLLMProvider {
   formatMessages(messages) {
     return messages.map(msg => {
       if (msg.role === 'assistant' && msg.tool_calls) {
-        return {
+        const out = {
           role: 'assistant',
           content: msg.content || null,
           tool_calls: msg.tool_calls.map(tc => ({
@@ -54,6 +62,7 @@ class QwenProvider extends BaseLLMProvider {
             },
           })),
         };
+        return attachReasoningContent(out, msg);
       }
 
       if (msg.role === 'tool') {
@@ -103,27 +112,7 @@ class QwenProvider extends BaseLLMProvider {
   }
 
   parseResponse(response) {
-    const choice = response.choices?.[0];
-    const message = choice?.message;
-    const content = message?.content || '';
-
-    const toolCalls = message?.tool_calls?.map(tc => ({
-      id: tc.id,
-      name: tc.function?.name,
-      input: JSON.parse(tc.function?.arguments || '{}'),
-    }));
-
-    return {
-      content,
-      tool_calls: toolCalls?.length > 0 ? toolCalls : undefined,
-      stop_reason: choice?.finish_reason || 'unknown',
-      usage: {
-        input_tokens: response.usage?.prompt_tokens || 0,
-        output_tokens: response.usage?.completion_tokens || 0,
-        total_tokens: response.usage?.total_tokens || 0,
-      },
-      model: response.model,
-    };
+    return readOpenAIChatResponse(response, { label: 'Qwen' });
   }
 
   async chat(messages, options = {}) {
@@ -177,14 +166,16 @@ class QwenProvider extends BaseLLMProvider {
       let inputTokens = 0;
       let outputTokens = 0;
       let finishReason = 'unknown';
-      const toolCalls = [];
       const toolCallDeltas = {};
+      const reasoningState = createReasoningState();
 
       const stream = await this.client.chat.completions.create(requestParams);
 
       for await (const chunk of stream) {
         const delta = chunk.choices?.[0]?.delta;
         const content = delta?.content || '';
+        const reasoningPiece = takeReasoningDelta(reasoningState, delta);
+        if (reasoningPiece && onChunk) onChunk({ type: 'reasoning', content: reasoningPiece });
 
         if (content) {
           fullContent += content;
@@ -214,31 +205,19 @@ class QwenProvider extends BaseLLMProvider {
         if (chunk.usage) {
           inputTokens = chunk.usage.prompt_tokens || 0;
           outputTokens = chunk.usage.completion_tokens || 0;
+          observeReasoningUsage(reasoningState, chunk.usage);
         }
       }
 
-      for (const tc of Object.values(toolCallDeltas)) {
-        try {
-          toolCalls.push({
-            id: tc.id,
-            name: tc.name,
-            input: JSON.parse(tc.arguments || '{}'),
-          });
-        } catch (e) {
-          logger.warn('Failed to parse Qwen tool call arguments');
-        }
-      }
-
-      const result = {
+      const result = applyStreamReasoning({
         content: fullContent,
-        tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
         stop_reason: finishReason,
         usage: {
           input_tokens: inputTokens,
           output_tokens: outputTokens,
           total_tokens: inputTokens + outputTokens,
         },
-      };
+      }, reasoningState, toolCallDeltas, 'Qwen');
 
       if (onChunk) onChunk({ type: 'done', result });
       return result;

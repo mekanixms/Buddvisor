@@ -161,9 +161,62 @@ body {
 }
 
 #send-btn,
-#chat-upload-btn {
+#chat-upload-btn,
+#run-activity-btn {
   border-radius: 2rem;
   padding: 0.75rem 1.5rem;
+}
+
+#run-activity-btn.is-live {
+  animation: runActivityPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes runActivityPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(13, 202, 240, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(13, 202, 240, 0); }
+}
+
+.run-activity-log {
+  max-height: 65vh;
+  min-height: 16rem;
+  overflow: auto;
+  padding: 0.75rem 1rem 1rem;
+  background: #f8f9fa;
+}
+
+.run-activity-row {
+  margin-bottom: 0.75rem;
+}
+
+.run-activity-meta {
+  font-size: 0.75rem;
+  color: #6c757d;
+  margin-bottom: 0.15rem;
+}
+
+.run-activity-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  background: #fff;
+  border: 1px solid #e9ecef;
+  border-radius: 0.375rem;
+  padding: 0.5rem 0.65rem;
+}
+
+.run-activity-row.status .run-activity-text,
+.run-activity-row.tool-done .run-activity-text {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  color: #495057;
+}
+
+.run-activity-row.tool-done.failed .run-activity-text {
+  color: #b02a37;
 }
 
 #chat-upload-badge {

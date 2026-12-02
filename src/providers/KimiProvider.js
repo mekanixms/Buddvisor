@@ -1,6 +1,10 @@
 const OpenAI = require('openai');
 const BaseLLMProvider = require('./BaseLLMProvider');
 const logger = require('../utils/logger');
+const {
+  readOpenAIChatResponse,
+  observeReasoningUsage,
+} = require('./reasoning');
 
 /**
  * Kimi (Moonshot AI) provider implementation (OpenAI-compatible)
@@ -113,29 +117,9 @@ class KimiProvider extends BaseLLMProvider {
   }
 
   parseResponse(response) {
-    const choice = response.choices?.[0];
-    const message = choice?.message;
-    const content = message?.content || '';
-
-    const toolCalls = message?.tool_calls?.map(tc => ({
-      id: tc.id,
-      name: tc.function?.name,
-      input: JSON.parse(tc.function?.arguments || '{}'),
-    }));
-
-    return {
-      content,
-      tool_calls: toolCalls?.length > 0 ? toolCalls : undefined,
-      reasoning_content: message?.reasoning_content ?? '',
-      stop_reason: choice?.finish_reason || 'unknown',
-      usage: {
-        input_tokens: response.usage?.prompt_tokens || 0,
-        cached_input_tokens: BaseLLMProvider.cachedTokensFromUsage(response.usage),
-        output_tokens: response.usage?.completion_tokens || 0,
-        total_tokens: response.usage?.total_tokens || 0,
-      },
-      model: response.model,
-    };
+    const parsed = readOpenAIChatResponse(response, { cached: true, label: 'Kimi' });
+    if (parsed.reasoning_content === undefined) parsed.reasoning_content = '';
+    return parsed;
   }
 
   /**
@@ -219,6 +203,7 @@ class KimiProvider extends BaseLLMProvider {
     try {
       let fullContent = '';
       let reasoningContent = '';
+      const reasoningUsage = { tokens: 0 };
       let inputTokens = 0;
       let cachedTokens = 0;
       let outputTokens = 0;
@@ -239,6 +224,7 @@ class KimiProvider extends BaseLLMProvider {
         }
         if (reasoningDelta) {
           reasoningContent += reasoningDelta;
+          if (onChunk) onChunk({ type: 'reasoning', content: reasoningDelta });
         }
 
         if (delta?.tool_calls) {
@@ -265,6 +251,7 @@ class KimiProvider extends BaseLLMProvider {
           inputTokens = chunk.usage.prompt_tokens || 0;
           cachedTokens = BaseLLMProvider.cachedTokensFromUsage(chunk.usage);
           outputTokens = chunk.usage.completion_tokens || 0;
+          observeReasoningUsage(reasoningUsage, chunk.usage);
         }
       }
 
@@ -290,6 +277,7 @@ class KimiProvider extends BaseLLMProvider {
           cached_input_tokens: cachedTokens,
           output_tokens: outputTokens,
           total_tokens: inputTokens + outputTokens,
+          ...(reasoningUsage.tokens > 0 ? { reasoning_tokens: reasoningUsage.tokens } : {}),
         },
       };
 

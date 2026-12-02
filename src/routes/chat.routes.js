@@ -260,6 +260,11 @@ router.post('/:sessionId/stream', [
       {
         stream: true,
         attachedDocumentsInfo,
+        onActivity: (event) => {
+          const safe = streamingSessionManager.recordActivity(sessionId, event);
+          if (!safe) return;
+          res.write(`data: ${JSON.stringify({ type: 'activity', ...safe })}\n\n`);
+        },
         onChunk: (chunk) => {
           // Structured delegation status events (orchestrator-led mode): forward as-is
           if (chunk && typeof chunk === 'object' && chunk.type === 'delegation_status') {

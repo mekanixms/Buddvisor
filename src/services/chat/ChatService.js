@@ -115,6 +115,12 @@ function attachTokenUsage(metadata, result) {
   if (Array.isArray(result?.tokenUsage) && result.tokenUsage.length > 0) {
     metadata.token_usage = result.tokenUsage;
   }
+  if (result?.turnOutcome && typeof result.turnOutcome === 'object') {
+    metadata.turn_outcome = result.turnOutcome;
+  }
+  if (Array.isArray(result?.turnOutcomes) && result.turnOutcomes.length > 0) {
+    metadata.turn_outcomes = result.turnOutcomes;
+  }
   return metadata;
 }
 
@@ -195,7 +201,7 @@ class ChatService {
    * Process a user message and generate response
    */
   static async processMessage(sessionId, userId, userMessage, options = {}) {
-    const { stream = false, onChunk = null, attachedDocumentsInfo = null, directAgentIds = null, metadataExtra = null, orchestratorDirect = false } = options;
+    const { stream = false, onChunk = null, onActivity = null, attachedDocumentsInfo = null, directAgentIds = null, metadataExtra = null, orchestratorDirect = false } = options;
 
     try {
       // Get full session (agents, documents, document_agent_assignment_map) for appending documents list to user message
@@ -316,7 +322,7 @@ class ChatService {
           context,
           userMessageForLLM,
           documentContext,
-          { stream, onChunk }
+          { stream, onChunk, onActivity }
         );
 
         const ArtifactService = require('../artifacts/ArtifactService');
@@ -444,6 +450,7 @@ class ChatService {
         processedMediaCacheByAgentId,
         stream,
         onChunk,
+        onActivity,
       };
       const orchestratorResult = session.orchestration_mode === 'orchestrator_led'
         ? await OrchestratorAgent.processOrchestratorLed(orchestratorParams)

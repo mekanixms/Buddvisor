@@ -1,6 +1,14 @@
 const OpenAI = require('openai');
 const BaseLLMProvider = require('./BaseLLMProvider');
 const logger = require('../utils/logger');
+const {
+  attachReasoningContent,
+  readOpenAIChatResponse,
+  createReasoningState,
+  takeReasoningDelta,
+  observeReasoningUsage,
+  applyStreamReasoning,
+} = require('./reasoning');
 
 /**
  * OpenAI LLM provider implementation
@@ -75,7 +83,7 @@ class OpenAIProvider extends BaseLLMProvider {
     return messages.map(msg => {
       // Handle tool call messages
       if (msg.role === 'assistant' && msg.tool_calls) {
-        return {
+        const out = {
           role: 'assistant',
           content: msg.content || null,
           tool_calls: msg.tool_calls.map(tc => ({
@@ -87,6 +95,7 @@ class OpenAIProvider extends BaseLLMProvider {
             },
           })),
         };
+        return attachReasoningContent(out, msg);
       }
 
       // Handle tool result messages
@@ -148,29 +157,7 @@ class OpenAIProvider extends BaseLLMProvider {
    * Parse OpenAI's response to standardized format
    */
   parseResponse(response) {
-    const choice = response.choices?.[0];
-    const message = choice?.message;
-    const content = message?.content || '';
-
-    // Extract tool calls if present
-    const toolCalls = message?.tool_calls?.map(tc => ({
-      id: tc.id,
-      name: tc.function?.name,
-      input: JSON.parse(tc.function?.arguments || '{}'),
-    }));
-
-    return {
-      content,
-      tool_calls: toolCalls?.length > 0 ? toolCalls : undefined,
-      stop_reason: choice?.finish_reason || 'unknown',
-      usage: {
-        input_tokens: response.usage?.prompt_tokens || 0,
-        cached_input_tokens: BaseLLMProvider.cachedTokensFromUsage(response.usage),
-        output_tokens: response.usage?.completion_tokens || 0,
-        total_tokens: response.usage?.total_tokens || 0,
-      },
-      model: response.model,
-    };
+    return readOpenAIChatResponse(response, { cached: true, label: 'OpenAI' });
   }
 
   /**
@@ -272,14 +259,16 @@ class OpenAIProvider extends BaseLLMProvider {
       let cachedTokens = 0;
       let outputTokens = 0;
       let finishReason = 'unknown';
-      const toolCalls = [];
       const toolCallDeltas = {};
+      const reasoningState = createReasoningState();
 
       const stream = await this.client.chat.completions.create(requestParams);
 
       for await (const chunk of stream) {
         const delta = chunk.choices?.[0]?.delta;
         const content = delta?.content || '';
+        const reasoningPiece = takeReasoningDelta(reasoningState, delta);
+        if (reasoningPiece && onChunk) onChunk({ type: 'reasoning', content: reasoningPiece });
 
         if (content) {
           fullContent += content;
@@ -315,25 +304,12 @@ class OpenAIProvider extends BaseLLMProvider {
           inputTokens = chunk.usage.prompt_tokens || 0;
           cachedTokens = BaseLLMProvider.cachedTokensFromUsage(chunk.usage);
           outputTokens = chunk.usage.completion_tokens || 0;
+          observeReasoningUsage(reasoningState, chunk.usage);
         }
       }
 
-      // Finalize tool calls
-      for (const tc of Object.values(toolCallDeltas)) {
-        try {
-          toolCalls.push({
-            id: tc.id,
-            name: tc.name,
-            input: JSON.parse(tc.arguments || '{}'),
-          });
-        } catch (e) {
-          logger.warn('Failed to parse tool call arguments');
-        }
-      }
-
-      const result = {
+      const result = applyStreamReasoning({
         content: fullContent,
-        tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
         stop_reason: finishReason,
         usage: {
           input_tokens: inputTokens,
@@ -341,7 +317,7 @@ class OpenAIProvider extends BaseLLMProvider {
           output_tokens: outputTokens,
           total_tokens: inputTokens + outputTokens,
         },
-      };
+      }, reasoningState, toolCallDeltas, 'OpenAI');
 
       if (onChunk) {
         onChunk({ type: 'done', result });

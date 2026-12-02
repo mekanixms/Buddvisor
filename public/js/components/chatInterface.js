@@ -37,6 +37,9 @@ class ChatInterface {
     this.bookmarks = new Map(); // Map of sessionId -> Set of messageIds
     // Pending documents uploaded via chat upload button (for @-mention assignment)
     this.pendingDocuments = [];
+    // Live progress for the run that is in flight (reasoning, tools, reply text)
+    this.activityEntries = [];
+    this.activityPaint = null;
   }
 
   /**
@@ -57,6 +60,10 @@ class ChatInterface {
       if (e.target.closest('#send-btn')) {
         e.preventDefault();
         this.sendMessage();
+      }
+      if (e.target.closest('#run-activity-btn')) {
+        e.preventDefault();
+        this.openRunActivity();
       }
       if (e.target.closest('#stop-stream-btn')) {
         this.stopStream();
@@ -139,8 +146,11 @@ class ChatInterface {
     if (this.abortStream) {
       this.abortStream();
       this.abortStream = null;
-      this.isStreaming = false;
     }
+    if (this.isStreaming) {
+      this.setStreaming(false);
+    }
+    this.clearActivityLog();
 
     this.currentSession = session;
     this.messages = [];
@@ -219,15 +229,24 @@ class ChatInterface {
           {
             onReconnected: (content) => {
               // Got buffered content from before disconnect
-              assistantMessage.content = typeof content === 'string' ? content : (content && (content.content ?? content.text)) ?? String(content ?? '');
+              const text = typeof content === 'string' ? content : (content && (content.content ?? content.text)) ?? String(content ?? '');
+              assistantMessage.content = text;
               assistantMessage.isReconnecting = false;
               this.updateStreamingMessage(assistantMessage);
+              this.noteStreamText(text);
             },
             onChunk: (chunk) => {
               // Got new streaming chunk
               const text = typeof chunk === 'string' ? chunk : (chunk && (chunk.content ?? chunk.text)) ?? String(chunk ?? '');
               assistantMessage.content += text;
               this.updateStreamingMessage(assistantMessage);
+              this.noteStreamText(text);
+            },
+            onActivity: (event) => {
+              this.pushActivity(event);
+            },
+            onDelegationStatus: (evt) => {
+              this.noteDelegation(evt);
             },
             onDone: async (data) => {
               // Stream completed
@@ -1825,10 +1844,23 @@ class ChatInterface {
     const rows = metadata?.token_usage;
     if (!Array.isArray(rows) || rows.length === 0) return '';
     const fmt = (n) => Number(n || 0).toLocaleString();
+    const outcome = metadata?.turn_outcome;
+    let suffix = '';
+    const titleParts = ['Tokens for this answer. Input is the sum of every model call in the turn.'];
+    if (outcome && typeof outcome === 'object') {
+      if (outcome.stop_reason) suffix += ` · ${outcome.stop_reason}`;
+      if (outcome.reasoning_tokens) suffix += ` · ${fmt(outcome.reasoning_tokens)} thinking`;
+      if (outcome.last_input_tokens && outcome.last_input_tokens !== outcome.input_tokens) {
+        titleParts.push(`Last prompt: ${fmt(outcome.last_input_tokens)} in.`);
+      }
+      if (outcome.reasoning_tokens) {
+        titleParts.push(`Thinking tokens: ${fmt(outcome.reasoning_tokens)}.`);
+      }
+    }
     const text = rows
       .map((r) => `${r.agent_name || 'Agent'} ${fmt(r.input_tokens)} in / ${fmt(r.output_tokens)} out`)
-      .join(' · ');
-    return `<small class="text-muted ms-2 message-token-usage" title="Tokens for this answer">${escapeHtml(text)}</small>`;
+      .join(' · ') + suffix;
+    return `<small class="text-muted ms-2 message-token-usage" title="${escapeHtml(titleParts.join(' '))}">${escapeHtml(text)}</small>`;
   }
 
   /**
@@ -2109,6 +2141,10 @@ class ChatInterface {
             const text = typeof chunk === 'string' ? chunk : (chunk && (chunk.content ?? chunk.text)) ?? String(chunk ?? '');
             assistantMessage.content += text;
             this.updateStreamingMessage(assistantMessage);
+            this.noteStreamText(text);
+          },
+          onActivity: (event) => {
+            this.pushActivity(event);
           },
           onDelegationStatus: (evt) => {
             // Live status of orchestrator-led delegations (started / finished / failed)
@@ -2120,6 +2156,7 @@ class ChatInterface {
               assistantMessage.liveDelegations.push(evt);
             }
             this.updateStreamingMessage(assistantMessage);
+            this.noteDelegation(evt);
           },
           onDone: async (data) => {
             assistantMessage.agent_name = data.agentName;
@@ -2251,23 +2288,206 @@ class ChatInterface {
 
     const input = document.getElementById('chat-input');
     const sendBtn = document.getElementById('send-btn');
+    const activityBtn = document.getElementById('run-activity-btn');
     const stopBtn = document.getElementById('stop-stream-btn');
 
     if (input) input.disabled = isStreaming;
 
     if (sendBtn) {
-      if (isStreaming) {
-        sendBtn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-        sendBtn.disabled = true;
-      } else {
+      sendBtn.classList.toggle('d-none', isStreaming);
+      if (!isStreaming) {
         sendBtn.innerHTML = '<i class="bi bi-send"></i>';
-        sendBtn.disabled = false;
+        sendBtn.disabled = !this.currentSession;
       }
+    }
+
+    if (activityBtn) {
+      activityBtn.classList.toggle('d-none', !isStreaming);
+      activityBtn.classList.toggle('is-live', isStreaming);
     }
 
     if (stopBtn) {
       stopBtn.classList.toggle('d-none', !isStreaming);
     }
+
+    this.setActivityState(isStreaming ? 'Live' : 'Done');
+    if (isStreaming) {
+      this.clearActivityLog();
+      if (this.useStreaming) {
+        this.pushActivity({ kind: 'status', text: 'Working on your message…' });
+      } else {
+        this.pushActivity({
+          kind: 'status',
+          text: 'Stream is off, so this view stays quiet until the reply is finished. Turn Stream on to watch reasoning and tool calls as they happen.',
+        });
+      }
+    } else if (this.activityEntries.length > 0) {
+      this.pushActivity({ kind: 'status', text: 'Done.' });
+    }
+  }
+
+  /**
+   * Open the live view of the run that is in progress.
+   */
+  openRunActivity() {
+    const modalEl = document.getElementById('runActivityModal');
+    if (!modalEl || !window.bootstrap) return;
+    window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    const log = document.getElementById('run-activity-log');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  setActivityState(label) {
+    const el = document.getElementById('run-activity-state');
+    if (!el) return;
+    el.textContent = label;
+    el.classList.toggle('bg-info', label === 'Live');
+    el.classList.toggle('text-dark', label === 'Live');
+    el.classList.toggle('bg-secondary', label !== 'Live');
+  }
+
+  clearActivityLog() {
+    this.activityEntries = [];
+    if (this.activityPaint) {
+      cancelAnimationFrame(this.activityPaint);
+      this.activityPaint = null;
+    }
+    const log = document.getElementById('run-activity-log');
+    if (log) log.textContent = '';
+  }
+
+  /**
+   * Mirror answer text into the activity view. Tool notices already have their
+   * own events, so those lines are left out of the reply block.
+   */
+  noteStreamText(text) {
+    if (!text) return;
+    const trimmed = String(text).trim();
+    if (trimmed.startsWith('[Tool]')) return;
+    if (trimmed.startsWith('[Context]')) {
+      this.pushActivity({ kind: 'status', text: trimmed });
+      return;
+    }
+    this.pushActivity({ kind: 'output', text: String(text) });
+  }
+
+  /**
+   * @param {object} evt - delegation_status payload
+   */
+  noteDelegation(evt) {
+    if (!evt) return;
+    const name = evt.agentName || 'Agent';
+    if (evt.status === 'started') {
+      this.pushActivity({
+        kind: 'status',
+        agent: name,
+        text: evt.task ? `Delegated: ${evt.task}` : 'Delegated',
+      });
+    } else if (evt.status === 'finished') {
+      const tokens = evt.tokensUsed ? ` (${evt.tokensUsed} tokens)` : '';
+      this.pushActivity({ kind: 'status', agent: name, text: `Finished${tokens}` });
+    } else if (evt.status === 'failed') {
+      this.pushActivity({
+        kind: 'status',
+        agent: name,
+        text: evt.error ? `Failed: ${evt.error}` : 'Failed',
+      });
+    }
+  }
+
+  /**
+   * Append one progress event. Adjacent reasoning (same agent) and reply text
+   * grow a single block instead of a new row per token.
+   */
+  pushActivity(event) {
+    if (!event) return;
+    const kind = event.kind || 'status';
+    const agent = event.agent || '';
+    const text = event.text != null ? String(event.text) : '';
+    const list = this.activityEntries;
+    const last = list[list.length - 1];
+    const canJoinReasoning = last && kind === 'reasoning' && last.kind === 'reasoning' && last.agent === agent;
+    const canJoinOutput = last && kind === 'output' && last.kind === 'output';
+    if (canJoinReasoning || canJoinOutput) {
+      last.text += text;
+      if (last.text.length > 120000) last.text = `…\n${last.text.slice(-80000)}`;
+      last.dirty = true;
+    } else {
+      list.push({
+        kind,
+        agent,
+        text,
+        name: event.name || '',
+        phase: event.phase || '',
+        ok: event.ok,
+        time: new Date().toLocaleTimeString(),
+        dirty: true,
+        node: null,
+        body: null,
+      });
+    }
+    this.scheduleActivityPaint();
+  }
+
+  scheduleActivityPaint() {
+    if (this.activityPaint) return;
+    this.activityPaint = requestAnimationFrame(() => {
+      this.activityPaint = null;
+      this.paintActivity();
+    });
+  }
+
+  paintActivity() {
+    const log = document.getElementById('run-activity-log');
+    if (!log) return;
+    const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+    for (const entry of this.activityEntries) {
+      if (!entry.node) {
+        const built = this.createActivityNode(entry);
+        entry.node = built.row;
+        entry.body = built.body;
+        log.appendChild(entry.node);
+        entry.dirty = false;
+      } else if (entry.dirty && entry.body) {
+        entry.body.textContent = entry.text;
+        entry.dirty = false;
+      }
+    }
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
+
+  createActivityNode(entry) {
+    const row = document.createElement('div');
+    const phaseClass = entry.kind === 'tool'
+      ? (entry.phase === 'done' ? 'tool-done' : 'tool-start')
+      : entry.kind;
+    row.className = `run-activity-row ${phaseClass}`;
+    if (entry.kind === 'tool' && entry.phase === 'done' && entry.ok === false) {
+      row.classList.add('failed');
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'run-activity-meta';
+    const who = entry.agent || (entry.kind === 'output' ? 'Reply' : 'Session');
+    let label = `${entry.time} · ${who}`;
+    if (entry.kind === 'reasoning') label += ' · thinking';
+    if (entry.kind === 'output') label = `${entry.time} · Reply`;
+    if (entry.kind === 'tool') label += ` · ${entry.name || 'tool'}`;
+    meta.textContent = label;
+
+    const body = document.createElement('pre');
+    body.className = 'run-activity-text';
+    let shown = entry.text;
+    if (entry.kind === 'tool' && entry.phase === 'start' && !shown) shown = 'Started';
+    if (entry.kind === 'tool' && entry.phase === 'done' && !shown) {
+      shown = entry.ok === false ? 'Failed' : 'Finished';
+    }
+    body.textContent = shown;
+    entry.text = shown;
+
+    row.appendChild(meta);
+    row.appendChild(body);
+    return { row, body };
   }
 
   /**

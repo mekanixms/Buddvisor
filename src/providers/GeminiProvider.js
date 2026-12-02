@@ -2,6 +2,18 @@ const { GoogleGenerativeAI, FunctionCallingMode } = require('@google/generative-
 const BaseLLMProvider = require('./BaseLLMProvider');
 const logger = require('../utils/logger');
 
+function geminiReasoningText(parts) {
+  if (!Array.isArray(parts)) return '';
+  return parts.map((part) => {
+    if (!part) return '';
+    if (part.thought === true && part.text != null) {
+      return BaseLLMProvider.extractTextFromContent(part.text);
+    }
+    if (typeof part.thought === 'string' && part.text == null) return part.thought;
+    return '';
+  }).join('');
+}
+
 /**
  * Google Gemini LLM provider implementation
  */
@@ -284,9 +296,10 @@ class GeminiProvider extends BaseLLMProvider {
     }
 
     const parts = Array.isArray(content) ? content : (content?.parts || []);
+    const reasoning = geminiReasoningText(parts);
     if (!text || typeof text !== 'string') {
-      const textParts = parts.filter(p => p && (p.text != null || p.thought != null));
-      text = textParts.map(p => BaseLLMProvider.extractTextFromContent(p.text ?? p.thought ?? '')).join('');
+      const textParts = parts.filter(p => p && p.text != null && p.thought !== true);
+      text = textParts.map(p => BaseLLMProvider.extractTextFromContent(p.text)).join('');
     } else {
       text = BaseLLMProvider.extractTextFromContent(text);
     }
@@ -311,7 +324,7 @@ class GeminiProvider extends BaseLLMProvider {
       stopReason = 'tool_use'; // Standardize to match our expected format
     }
 
-    return {
+    const parsed = {
       content: text,
       tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
       stop_reason: stopReason,
@@ -323,6 +336,11 @@ class GeminiProvider extends BaseLLMProvider {
       },
       model: response.model,
     };
+    if (usageMetadata.thoughtsTokenCount > 0) {
+      parsed.usage.reasoning_tokens = usageMetadata.thoughtsTokenCount;
+    }
+    if (reasoning) parsed.reasoning_content = reasoning;
+    return parsed;
   }
 
   /**
@@ -359,6 +377,7 @@ class GeminiProvider extends BaseLLMProvider {
       const result = await model.generateContentStream({ contents });
 
       let fullContent = '';
+      let reasoningContent = '';
       const toolCalls = [];
 
       for await (const chunk of result.stream) {
@@ -366,9 +385,13 @@ class GeminiProvider extends BaseLLMProvider {
         const parts = Array.isArray(rawContent) ? rawContent : (rawContent?.parts || []);
         
         for (const part of parts) {
-          const raw = part?.text ?? part?.thought ?? null;
+          const thought = geminiReasoningText([part]);
+          if (thought) {
+            reasoningContent += thought;
+            if (onChunk) onChunk({ type: 'reasoning', content: thought });
+          }
+          const raw = part?.thought === true ? null : (part?.text ?? null);
           if (raw != null) {
-            // Gemini 3 / thinking models may return part.text or part.thought in unexpected format
             const text = BaseLLMProvider.extractTextFromContent(raw);
             fullContent += text;
             if (onChunk && text) {
@@ -431,6 +454,10 @@ class GeminiProvider extends BaseLLMProvider {
           total_tokens: (usageMetadata.promptTokenCount || 0) + (usageMetadata.candidatesTokenCount || 0),
         },
       };
+      if (usageMetadata.thoughtsTokenCount > 0) {
+        parsedResult.usage.reasoning_tokens = usageMetadata.thoughtsTokenCount;
+      }
+      if (reasoningContent) parsedResult.reasoning_content = reasoningContent;
 
       if (onChunk) {
         onChunk({ type: 'done', result: parsedResult });

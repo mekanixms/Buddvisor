@@ -52,6 +52,58 @@ describe('LlamaCppProvider', () => {
     expect(provider.client.baseURL).toBe('http://127.0.0.1:9000/v1');
   });
 
+  it('sends a thinking budget and keeps reasoning_content on the parsed reply and the next tool turn', async () => {
+    const previousBudget = process.env.LLAMACPP_REASONING_BUDGET;
+    delete process.env.LLAMACPP_REASONING_BUDGET;
+    try {
+    const provider = new LlamaCppProvider({
+      apiKey: 'k',
+      baseURL: 'http://127.0.0.1:8080/v1',
+      maxTokens: 4096,
+    });
+    provider.client = {
+      chat: {
+        completions: {
+          create: jest.fn().mockResolvedValue({
+            model: 'local',
+            choices: [{
+              finish_reason: 'length',
+              message: { content: '', reasoning_content: 'working' },
+            }],
+            usage: {
+              prompt_tokens: 20,
+              completion_tokens: 4096,
+              completion_tokens_details: { reasoning_tokens: 4096 },
+            },
+          }),
+        },
+      },
+    };
+
+    const parsed = await provider.chat([{ role: 'user', content: 'hi' }], {});
+    const sent = provider.client.chat.completions.create.mock.calls[0][0];
+    expect(sent.max_tokens).toBe(4096);
+    expect(sent.reasoning_budget_tokens).toBe(2048);
+    expect(parsed.content).toBe('');
+    expect(parsed.reasoning_content).toBe('working');
+    expect(parsed.usage.reasoning_tokens).toBe(4096);
+    expect(parsed.stop_reason).toBe('length');
+
+    const echoed = provider.formatMessages([
+      {
+        role: 'assistant',
+        content: '',
+        reasoning_content: 'working',
+        tool_calls: [{ id: 'call_1', name: 'datetime', input: { timezone: 'UTC' } }],
+      },
+    ]);
+    expect(echoed[0].reasoning_content).toBe('working');
+    } finally {
+      if (previousBudget === undefined) delete process.env.LLAMACPP_REASONING_BUDGET;
+      else process.env.LLAMACPP_REASONING_BUDGET = previousBudget;
+    }
+  });
+
   it('formats a tool call the same way as DeepSeek', () => {
     const llama = new LlamaCppProvider({ apiKey: 'k', baseURL: 'http://localhost:8080/v1' });
     const deepseek = new DeepSeekProvider({ apiKey: 'k' });

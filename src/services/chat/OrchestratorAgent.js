@@ -19,6 +19,7 @@ const promptsLogger = logger.promptsLogger;
 const BaseLLMProvider = require('../../providers/BaseLLMProvider');
 const { expandPromptMacros } = require('../../utils/promptMacros');
 const { usageFromResponse, tokenRow, mergeTokenRows } = require('./tokenUsage');
+const { roundFromResponse, buildTurnOutcome, emptyGenerationNotice } = require('./turnOutcome');
 const { compactionOptions, compactMessagesIfNeeded } = require('./contextCompaction');
 const {
   estimateMessagesTokens: estimateLoopMessagesTokens,
@@ -110,10 +111,16 @@ class OrchestratorAgent {
       processedMediaCacheByAgentId = null,
       stream = false,
       onChunk = null,
+      onActivity = null,
     } = params;
 
     try {
       // Step 1: Analyze the request and determine routing
+      this.emitActivity(onActivity, {
+        kind: 'status',
+        agent: 'Orchestrator',
+        text: 'Choosing who should answer…',
+      });
       const routingDecision = await this.analyzeAndRoute(
         session,
         agents,
@@ -122,6 +129,7 @@ class OrchestratorAgent {
       );
 
       logger.info(`Routing decision: ${JSON.stringify(routingDecision)}`);
+      this.emitRoutingActivity(onActivity, routingDecision);
 
       // Step 2: Execute with the selected agent(s)
       let result;
@@ -138,7 +146,7 @@ class OrchestratorAgent {
           userMessage,
           agentDocContext,
           routingDecision.reasoning,
-          { stream, onChunk, processedMediaCacheByAgentId }
+          { stream, onChunk, onActivity, processedMediaCacheByAgentId }
         );
       } else if (routingDecision.type === 'multi') {
         // Coordinate multiple agents
@@ -150,7 +158,7 @@ class OrchestratorAgent {
           userMessage,
           documentContextByAgentId || documentContext,
           routingDecision.reasoning,
-          { stream, onChunk, processedMediaCacheByAgentId }
+          { stream, onChunk, onActivity, processedMediaCacheByAgentId }
         );
       } else {
         // Handle directly with orchestrator (general query)
@@ -160,7 +168,7 @@ class OrchestratorAgent {
           context,
           userMessage,
           documentContext,
-          { stream, onChunk }
+          { stream, onChunk, onActivity }
         );
       }
 
@@ -571,9 +579,10 @@ Summary:`;
    * Execute request with a single specialized agent
    */
   static async executeWithAgent(agent, session, allAgents, context, userMessage, documentContext, reasoning, options) {
-    const { stream, onChunk, processedMediaCacheByAgentId = null } = options || {};
+    const { stream, onChunk, onActivity = null, processedMediaCacheByAgentId = null } = options || {};
 
     try {
+      this.emitActivity(onActivity, { kind: 'status', agent: agent.name, text: 'Reading the conversation…' });
       await syncAssignedDocumentsToWorkspace(session.id, agent.id);
 
       // Get agent-specific conversation history (user messages + this agent's messages only)
@@ -624,6 +633,7 @@ Summary:`;
       const execOpts = {
         stream,
         onChunk,
+        onActivity,
         allowedToolNames: providerAllowedToolNames,
         ...compactionOptions(session, agent.model_capabilities, agent.name, agent.context_tokens),
       };
@@ -650,6 +660,7 @@ Summary:`;
         outputTokens: result.outputTokens || 0,
         tokenUsage: [tokenRow(agent.id, agent.name, result)],
         toolCalls: result.toolCalls,
+        turnOutcome: result.turnOutcome,
       };
     } catch (error) {
       logger.error(`Error executing with agent ${agent.name}:`, error);
@@ -690,13 +701,14 @@ Summary:`;
    * Execute request with multiple agents and synthesize response
    */
   static async executeMultiAgent(agents, session, allAgents, context, userMessage, documentContext, reasoning, options) {
-    const { stream, onChunk, processedMediaCacheByAgentId = null } = options || {};
+    const { stream, onChunk, onActivity = null, processedMediaCacheByAgentId = null } = options || {};
 
     try {
       // Get responses from each agent in parallel
       const agentResponses = await Promise.all(
         agents.map(async (agent) => {
           try {
+            this.emitActivity(onActivity, { kind: 'status', agent: agent.name, text: 'Working on this…' });
             await syncAssignedDocumentsToWorkspace(session.id, agent.id);
 
             // Get agent-specific conversation history (user messages + this agent's messages only)
@@ -739,6 +751,7 @@ Summary:`;
             const multiExecOpts = {
               stream: false,
               onChunk: null,
+              onActivity,
               allowedToolNames: providerAllowedToolNames,
               ...compactionOptions(session, agent.model_capabilities, agent.name, agent.context_tokens),
             };
@@ -759,6 +772,7 @@ Summary:`;
               tokensUsed: response.tokensUsed || 0,
               inputTokens: response.inputTokens || 0,
               outputTokens: response.outputTokens || 0,
+              turnOutcome: response.turnOutcome,
             };
           } catch (error) {
             logger.error(`Error from agent ${agent.name}:`, error);
@@ -774,6 +788,7 @@ Summary:`;
       );
 
       // Synthesize the responses
+      this.emitActivity(onActivity, { kind: 'status', agent: 'Orchestrator', text: 'Combining the answers…' });
       const synthesizedContent = this.synthesizeResponses(agentResponses, userMessage);
       const totalTokens = agentResponses.reduce((sum, r) => sum + r.tokensUsed, 0);
 
@@ -794,6 +809,7 @@ Summary:`;
         reasoning,
         tokensUsed: totalTokens,
         tokenUsage: agentResponses.map((r) => tokenRow(r.agent.id, r.agent.name, r)),
+        turnOutcomes: agentResponses.map((r) => r.turnOutcome).filter(Boolean),
       };
     } catch (error) {
       logger.error('Error in multi-agent execution:', error);
@@ -805,7 +821,7 @@ Summary:`;
    * Handle request directly without specialized agents
    */
   static async handleDirectly(session, agents, context, userMessage, documentContext, options) {
-    const { stream, onChunk } = options;
+    const { stream, onChunk, onActivity = null } = options;
 
     await syncAssignedDocumentsToWorkspace(session.id, null);
 
@@ -924,6 +940,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
     const execOptions = {
       stream,
       onChunk,
+      onActivity,
       ...compactionOptions(session, session.orchestrator_model_capabilities, 'Orchestrator', session.orchestrator_context_tokens),
     };
     if (session.orchestrator_provider_config?.enablePromptCache) {
@@ -949,6 +966,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
       outputTokens: result.outputTokens || 0,
       tokenUsage: [tokenRow(null, 'Orchestrator', result)],
       toolCalls: result.toolCalls,
+      turnOutcome: result.turnOutcome,
     };
   }
 
@@ -969,6 +987,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
       processedMediaCacheByAgentId = null,
       stream = false,
       onChunk = null,
+      onActivity = null,
     } = params;
 
     const providerType = session.orchestrator_provider_type || 'claude';
@@ -980,6 +999,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
       return await this.process(params);
     }
 
+    this.emitActivity(onActivity, { kind: 'status', agent: 'Orchestrator', text: 'Leading this turn…' });
     await syncAssignedDocumentsToWorkspace(session.id, null);
 
     const model = this.getOrchestratorModel(session, providerType);
@@ -1117,6 +1137,7 @@ ${documentContext ? `\n\n## Document Context\n\nUse the following document conte
             ? documentContextByAgentId[agent.id]
             : documentContext,
           processedMediaCacheInfo: processedMediaCacheByAgentId?.[agent.id] || [],
+          onActivity,
         });
 
         delegations.push({
@@ -1235,6 +1256,7 @@ ${agentJsonList}
     const execOptions = {
       stream,
       onChunk,
+      onActivity,
       extraToolHandlers,
       // Independent delegations issued in one orchestrator response run concurrently
       parallelToolNames: ['delegate_to_agent'],
@@ -1272,6 +1294,7 @@ ${agentJsonList}
       tokenUsage,
       toolCalls: result.toolCalls,
       delegations,
+      turnOutcome: result.turnOutcome,
     };
   }
 
@@ -1285,7 +1308,7 @@ ${agentJsonList}
    * @returns {Promise<{content: string, tokensUsed: number, toolCalls: Array}>}
    */
   static async executeAgentWithBrief(agent, session, brief, options = {}) {
-    const { allAgents = null, documentContext = '', processedMediaCacheInfo = [] } = options;
+    const { allAgents = null, documentContext = '', processedMediaCacheInfo = [], onActivity = null } = options;
 
     await syncAssignedDocumentsToWorkspace(session.id, agent.id);
 
@@ -1329,6 +1352,7 @@ ${agentJsonList}
     const execOpts = {
       stream: false,
       onChunk: null,
+      onActivity,
       allowedToolNames: providerAllowedToolNames,
       ...compactionOptions(session, agent.model_capabilities, agent.name, agent.context_tokens),
     };
@@ -1355,12 +1379,52 @@ ${agentJsonList}
   }
 
   /**
+   * Forward a progress event to the chat activity view. Failures here must not
+   * affect the turn.
+   */
+  static emitActivity(onActivity, event) {
+    if (typeof onActivity !== 'function' || !event) return;
+    try {
+      onActivity(event);
+    } catch (error) {
+      logger.warn(`Activity event failed: ${error.message}`);
+    }
+  }
+
+  /**
+   * Tell the activity view which handler was chosen, and why.
+   */
+  static emitRoutingActivity(onActivity, routingDecision) {
+    if (!routingDecision) return;
+    let who = 'the orchestrator';
+    if (routingDecision.type === 'single' && routingDecision.agent?.name) {
+      who = routingDecision.agent.name;
+    } else if (routingDecision.type === 'multi' && Array.isArray(routingDecision.agents)) {
+      const names = routingDecision.agents.map((agent) => agent?.name).filter(Boolean);
+      if (names.length > 0) who = names.join(', ');
+    }
+    this.emitActivity(onActivity, {
+      kind: 'status',
+      agent: 'Orchestrator',
+      text: `Handing this to ${who}.`,
+    });
+    if (routingDecision.reasoning) {
+      this.emitActivity(onActivity, {
+        kind: 'reasoning',
+        agent: 'Orchestrator',
+        text: String(routingDecision.reasoning),
+      });
+    }
+  }
+
+  /**
    * Execute LLM call with tool support (handles tool use loop)
    */
   static async executeWithTools(provider, messages, tools, context, options) {
     const {
       stream,
       onChunk,
+      onActivity = null,
       emitToolNotices = true,
       allowedToolNames = null,
       usePromptCache = false,
@@ -1380,6 +1444,14 @@ ${agentJsonList}
     let totalOutputTokens = 0;
     let totalCachedInputTokens = 0;
     const toolCalls = [];
+    const rounds = [];
+    let reasoningText = '';
+    const noteResponse = (response, kind) => {
+      if (typeof response?.reasoning_content === 'string' && response.reasoning_content.trim()) {
+        reasoningText = response.reasoning_content;
+      }
+      rounds.push(roundFromResponse(response, rounds.length + 1, kind));
+    };
     const allowedToolNameSet = Array.isArray(allowedToolNames) ? new Set(allowedToolNames) : null;
     const parallelToolNameSet = Array.isArray(parallelToolNames) ? new Set(parallelToolNames) : null;
     const toolNoticeExcludeSet = Array.isArray(toolNoticeExclude) ? new Set(toolNoticeExclude) : null;
@@ -1400,6 +1472,20 @@ ${agentJsonList}
     totalTokensUsed += compacted.tokensUsed || 0;
     totalInputTokens += compacted.inputTokens || 0;
     totalOutputTokens += compacted.outputTokens || 0;
+    if ((compacted.outputTokens || 0) > 0 || compacted.compacted) {
+      rounds.push({
+        round: 0,
+        kind: 'compaction',
+        stop_reason: 'compaction',
+        input_tokens: compacted.inputTokens || 0,
+        output_tokens: compacted.outputTokens || 0,
+        reasoning_tokens: 0,
+        content_chars: 0,
+        reasoning_chars: 0,
+        tool_calls: 0,
+        tool_call_parse_failures: 0,
+      });
+    }
     if (compacted.compacted && stream && onChunk) {
       onChunk('\n[Context] Prior context was compacted to fit the model window.\n');
     }
@@ -1410,6 +1496,9 @@ ${agentJsonList}
     const loopState = createToolLoopState(workingMessages);
     const resultCeiling = resultCeilingChars(contextWindowTokens);
     const loopLabel = compactLabel || 'agent';
+    const emitActivity = (event) => {
+      this.emitActivity(onActivity, { agent: loopLabel, ...event });
+    };
 
     // Options shared by every model call in this loop.
     const buildChatOpts = () => {
@@ -1438,28 +1527,49 @@ ${agentJsonList}
         }
       }
 
+      emitActivity({
+        kind: 'status',
+        text: iterations === 1 ? 'Thinking…' : `Thinking (round ${iterations})…`,
+      });
+
       let response;
-      if (stream && onChunk && iterations === 1) {
-        // Only stream on first iteration (before any tool calls)
-        // Providers return chunk objects like { type: 'text', content: '...' }
-        logger.info(`=== EXECUTING WITH TOOLS (Streaming, Iteration ${iterations}) ===`);
+      // The answer is streamed into the chat on the first round only. Later rounds,
+      // and specialist runs that must not write into the chat yet, still use the
+      // stream so reasoning can be shown while the call is in progress.
+      const forwardAnswerLive = Boolean(stream && onChunk && iterations === 1);
+      const wantLiveActivity = typeof onActivity === 'function';
+      if ((forwardAnswerLive || wantLiveActivity) && typeof provider.streamChat === 'function') {
+        const modeLabel = forwardAnswerLive ? 'Streaming' : 'Activity';
+        logger.info(`=== EXECUTING WITH TOOLS (${modeLabel}, Iteration ${iterations}) ===`);
         const execToolsLine = (tools && tools.length > 0) ? '\nTools: ' + tools.map(t => t.name).join(', ') : '';
-        promptsLogger.info(`\n\n=== EXECUTING WITH TOOLS (Streaming, Iteration ${iterations}) ===\n` + JSON.stringify(workingMessages, null, 2) + execToolsLine);
+        promptsLogger.info(`\n\n=== EXECUTING WITH TOOLS (${modeLabel}, Iteration ${iterations}) ===\n` + JSON.stringify(workingMessages, null, 2) + execToolsLine);
         const chatOpts = buildChatOpts();
+        let sawReasoning = false;
         response = await provider.streamChat(workingMessages, (chunk) => {
-          // Pass the text content to the outer callback; normalize in case content is array/object
-          if (chunk.type === 'text' && chunk.content != null) {
+          if (!chunk || typeof chunk !== 'object') return;
+          if (chunk.type === 'reasoning' && chunk.content) {
+            sawReasoning = true;
+            emitActivity({ kind: 'reasoning', text: String(chunk.content) });
+            return;
+          }
+          if (chunk.type === 'text' && chunk.content != null && forwardAnswerLive) {
             const text = BaseLLMProvider.extractTextFromContent(chunk.content);
             if (text) onChunk(text);
           }
         }, chatOpts);
         response = response || { content: '', stop_reason: 'end_turn' };
+        if (!sawReasoning && typeof response.reasoning_content === 'string' && response.reasoning_content.trim()) {
+          emitActivity({ kind: 'reasoning', text: response.reasoning_content });
+        }
       } else {
         logger.info(`=== EXECUTING WITH TOOLS (Iteration ${iterations}) ===`);
         const execToolsLine = (tools && tools.length > 0) ? '\nTools: ' + tools.map(t => t.name).join(', ') : '';
         promptsLogger.info(`\n\n=== EXECUTING WITH TOOLS (Iteration ${iterations}) ===\n` + JSON.stringify(workingMessages, null, 2) + execToolsLine);
         const chatOpts = buildChatOpts();
         response = await provider.chat(workingMessages, chatOpts);
+        if (typeof response?.reasoning_content === 'string' && response.reasoning_content.trim()) {
+          emitActivity({ kind: 'reasoning', text: response.reasoning_content });
+        }
       }
 
       const callUsage = usageFromResponse(response);
@@ -1471,8 +1581,12 @@ ${agentJsonList}
 
       // One line per round: what the provider billed as input, how much of it was
       // a cache read, and how the request splits into base and loop transcript.
+      const reasoningChars = typeof response.reasoning_content === 'string' ? response.reasoning_content.length : 0;
+      const answerChars = (BaseLLMProvider.extractTextFromContent(response.content) || '').length;
       logger.info(
         `Tool loop round ${iterations} (${loopLabel}): input=${callUsage.inputTokens} cached=${roundCached} output=${callUsage.outputTokens} ` +
+        `stop=${response.stop_reason || 'unknown'} content_chars=${answerChars} reasoning_chars=${reasoningChars} ` +
+        `reasoning_tokens=${response.usage?.reasoning_tokens || 0} tool_calls=${response.tool_calls?.length || 0} ` +
         `base~${estimateLoopMessagesTokens(workingMessages.slice(0, loopState.baseLength))} loop~${estimateLoopTokens(workingMessages, loopState.baseLength)} folds=${loopState.folds}`
       );
 
@@ -1485,14 +1599,18 @@ ${agentJsonList}
       // Secondary check: stop_reason indicates tool use
       const hasToolCalls = response.tool_calls && response.tool_calls.length > 0;
       if (hasToolCalls) {
+        noteResponse(response, 'tool');
         // Add assistant message with tool use to conversation.
-        // Kimi thinking models require reasoning_content when thinking is enabled.
+        // Thinking models (Kimi, llama.cpp, DeepSeek) need reasoning_content echoed
+        // on the next request when this turn captured it.
         const assistantMessage = {
           role: 'assistant',
           content: BaseLLMProvider.extractTextFromContent(response.content) || '',
           tool_calls: response.tool_calls,
-          reasoning_content: response.reasoning_content ?? '',
         };
+        if (typeof response.reasoning_content === 'string') {
+          assistantMessage.reasoning_content = response.reasoning_content;
+        }
         workingMessages.push(assistantMessage);
         logger.info(`=== ASSISTANT TOOL CALLS (Iteration ${iterations}) ===`);
         promptsLogger.info(`\n\n=== ASSISTANT TOOL CALLS (Iteration ${iterations}) ===\n` + JSON.stringify(assistantMessage, null, 2));
@@ -1529,14 +1647,51 @@ ${agentJsonList}
           response.tool_calls.length > 1 &&
           response.tool_calls.every(tc => parallelToolNameSet.has(tc.name));
 
+        const runToolCall = async (toolCall) => {
+          const toolName = toolCall.name || 'tool';
+          let inputPreview = '';
+          try {
+            inputPreview = toolCall?.input != null ? JSON.stringify(toolCall.input) : '';
+          } catch (e) {
+            inputPreview = '';
+          }
+          if (inputPreview.length > 500) inputPreview = inputPreview.slice(0, 500) + '…';
+          emitActivity({ kind: 'tool', phase: 'start', name: toolName, text: inputPreview });
+          const startedAt = Date.now();
+          try {
+            const toolResult = await executeToolCall(toolCall);
+            const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+            const failed = toolResult && toolResult.success === false;
+            emitActivity({
+              kind: 'tool',
+              phase: 'done',
+              name: toolName,
+              ok: !failed,
+              text: failed
+                ? String(toolResult.error || 'Failed').slice(0, 300)
+                : `Finished in ${seconds}s`,
+            });
+            return toolResult;
+          } catch (toolError) {
+            emitActivity({
+              kind: 'tool',
+              phase: 'done',
+              name: toolName,
+              ok: false,
+              text: String(toolError?.message || 'Tool failed').slice(0, 300),
+            });
+            throw toolError;
+          }
+        };
+
         let toolResults;
         if (canParallelize) {
           logger.info(`Executing ${response.tool_calls.length} tool calls in parallel: ${response.tool_calls.map(tc => tc.name).join(', ')}`);
-          toolResults = await Promise.all(response.tool_calls.map(tc => executeToolCall(tc)));
+          toolResults = await Promise.all(response.tool_calls.map(tc => runToolCall(tc)));
         } else {
           toolResults = [];
           for (const tc of response.tool_calls) {
-            toolResults.push(await executeToolCall(tc));
+            toolResults.push(await runToolCall(tc));
           }
         }
 
@@ -1595,9 +1750,16 @@ ${agentJsonList}
         continue;
       }
 
-      // No more tool calls, return the final response
-      // Normalize content to string (some providers return array/object for multimodal)
-      const finalContent = BaseLLMProvider.extractTextFromContent(response.content) || '';
+      // No more tool calls, return the final response.
+      // An empty answer is still stored, as a visible failure, with the per-round record.
+      noteResponse(response, 'answer');
+      const turnOutcome = buildTurnOutcome(rounds, reasoningText);
+      let finalContent = BaseLLMProvider.extractTextFromContent(response.content) || '';
+      if (!finalContent.trim()) {
+        finalContent = emptyGenerationNotice(turnOutcome);
+        logger.warn(`Empty generation (${loopLabel}): stop=${turnOutcome.stop_reason} reasoning_tokens=${turnOutcome.reasoning_tokens} tool_calls=${turnOutcome.tool_calls}`);
+        if (stream && onChunk && iterations === 1) onChunk(finalContent);
+      }
 
       // If we have tool calls and are streaming, stream the final response
       if (stream && onChunk && iterations > 1 && finalContent) {
@@ -1615,6 +1777,7 @@ ${agentJsonList}
         outputTokens: totalOutputTokens,
         cachedInputTokens: totalCachedInputTokens,
         toolCalls,
+        turnOutcome,
       };
     }
 
@@ -1635,6 +1798,7 @@ ${agentJsonList}
       totalTokensUsed += wrapUpUsage.tokensUsed;
       totalCachedInputTokens += wrapUpUsage.cachedInputTokens || 0;
       const wrapUpText = BaseLLMProvider.extractTextFromContent(wrapUpResponse?.content) || '';
+      noteResponse(wrapUpResponse, 'wrap_up');
       if (wrapUpText.trim()) {
         capContent = wrapUpText;
         if (stream && onChunk) onChunk(`\n${wrapUpText}`);
@@ -1649,6 +1813,7 @@ ${agentJsonList}
       outputTokens: totalOutputTokens,
       cachedInputTokens: totalCachedInputTokens,
       toolCalls,
+      turnOutcome: buildTurnOutcome(rounds, reasoningText),
     };
   }
 
